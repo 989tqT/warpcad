@@ -2,27 +2,25 @@
 
 Each phase ends with verifiable exit criteria. No phase starts until the preceding phase's mandatory checks pass.
 
-## Phase 0 — Technical Foundation
+## Phase 0 — Technical Foundation (Completed)
 
-Deliverables:
-- Confirmed project license (optional for private solo work, required before external distribution/contributions) and locked Phase 0 stack (`C++20`, `CMake` + `CTest`, custom headless `float64` core).
+Closed at commit `3a4be27` with 5/5 remote CI checks passing (`windows-msvc`, `linux-gcc`, `linux-clang`, `linux-sanitizers`, `docs-check`). License intentionally unset pending distribution decision.
+
+Deliverables (completed):
 - Normative [PHYSICS-CONVENTIONS.md](PHYSICS-CONVENTIONS.md) ratified.
-- `core` module: SI unit types, scalar-first quaternion math (`q_BI`), coordinate frames (`F_I`, `F_S`, `F_CM`, `F_L`), versioned project JSON Schema + hardened validator.
-- Build system (`CMake`) and automated tests wired into GitHub Actions across **Windows (MSVC) + Linux (GCC/Clang)**. (Local workstation currently provides MinGW `g++ 15.2.0` and `clang++ 20.1.0`; MSVC is verified in CI unless VS Build Tools is installed locally.)
+- `core` module: SI unit types, scalar-first quaternion math (`q_BI`), coordinate frames (`F_I`, `F_S`, `F_CM`, `F_L`), scale-normalized `Mat3` Jacobi solver, bounded RFC 8259/UTF-8 JSON parser, JSON Schema Draft 2020-12 + hardened fail-closed project validator with cycle detection and Windows ADS/junction tests.
+- Cross-platform CMake/CTest + GitHub Actions matrix.
 
-Exit checks:
-- Core compiles and passes `ctest` with zero dependencies on Qt, OCCT, or Basilisk.
-- CI builds and passes tests on both Windows and Linux.
-- Invalid project files (missing fields, unnormalized quaternions, negative mass, path/symlink traversal, oversize/deep JSON) fail validation deterministically.
-- Frame and quaternion round-trip/kinematic tests match analytical values within `1e-12`.
+## Phase 1 — Core Space Simulation (Level 1 — Active)
 
-## Phase 1 — Core Space Simulation (Level 1)
+Normative spec: [PHASE1-SPEC.md](PHASE1-SPEC.md).
 
 Deliverables:
-- Headless physics kernel: point-mass 3-DOF translation, two-body gravity, single throttleable engine, fuel depletion.
-- RK4 and adaptive RK45 integrators with bounded sub-stepping.
-- Minimal 3D viewport (`CAD Light` + `Orbit Dark` presets), grid, XYZ triad, trajectory curve, force/velocity vectors.
-- Basic telemetry table + CSV export.
+- Headless physics kernel: point-mass 3-DOF translation, two-body gravity, single throttleable engine, exact flameout clipping.
+- RK4 and adaptive Dormand-Prince RK45 integrators with bounded sub-stepping.
+- Classical orbital elements converter and deterministic `SimulationRunner` producing read-only snapshots.
+- Analytical verification tests (`inertial_coast`, `kepler_orbit`, `orbital_elements`, `tsiolkovsky`, `integrator_convergence`).
+- Optional visualization/telemetry UI deferred until headless solver passes all analytical checks.
 
 Exit checks:
 - Zero-force coast test passes.
