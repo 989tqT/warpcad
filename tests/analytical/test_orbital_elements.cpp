@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 
 namespace {
 
@@ -88,11 +89,78 @@ void test_singular_cases() {
     expect_true(threw, "reject rectilinear zero-h orbit");
 }
 
+void test_parabolic_hyperbolic_retrograde_and_validation() {
+    namespace u = warpcad::units;
+    const double mu = earth_j2000().mu_m3_s2;
+
+    // parabolic escape orbit at periapsis
+    const double rp = 10000000.0;
+    const double v_esc = std::sqrt(2.0 * mu / rp);
+    const auto para = state_to_elements({rp, 0.0, 0.0}, {0.0, v_esc, 0.0}, mu);
+    expect_true(para.is_parabolic && !para.is_elliptical, "parabolic flags");
+    expect_true(std::isnan(para.semi_major_axis_m), "parabolic a is nan");
+    expect_true(std::isnan(para.apoapsis_m), "parabolic apoapsis is nan");
+    expect_true(std::isnan(para.period_s), "parabolic period is nan");
+    expect_near(para.eccentricity, 1.0, 1e-12, "parabolic e = 1");
+    expect_near(para.periapsis_m, rp, 1e-6, "parabolic periapsis");
+
+    // hyperbolic 3d round-trip (a < 0, e = 1.5)
+    const double a_h = -15000000.0;
+    const double e_h = 1.5;
+    const double inc_h = u::degrees(25.0).value();
+    const double raan_h = u::degrees(60.0).value();
+    const double argp_h = u::degrees(35.0).value();
+    const double nu_h = u::degrees(45.0).value();
+    const auto h_state = elements_to_state(a_h, e_h, inc_h, raan_h, argp_h, nu_h, mu);
+    const auto hyp = state_to_elements(h_state.position_m, h_state.velocity_m_s, mu);
+    expect_true(!hyp.is_elliptical && !hyp.is_parabolic && !hyp.is_circular, "hyperbolic flags");
+    expect_true(std::isnan(hyp.apoapsis_m) && std::isnan(hyp.period_s), "hyperbolic ra/period nan");
+    expect_near((hyp.semi_major_axis_m - a_h) / a_h, 0.0, 1e-11, "hyperbolic recover a");
+    expect_near(hyp.eccentricity, e_h, 1e-11, "hyperbolic recover e");
+    expect_near(hyp.inclination_rad, inc_h, 1e-11, "hyperbolic recover i");
+    expect_near(hyp.raan_rad, raan_h, 1e-11, "hyperbolic recover raan");
+    expect_near(hyp.arg_perigee_rad, argp_h, 1e-11, "hyperbolic recover argp");
+    expect_near(hyp.true_anomaly_rad, nu_h, 1e-11, "hyperbolic recover nu");
+
+    // retrograde equatorial circular orbit (i = pi, h_z < 0)
+    const double r_c = 7000000.0;
+    const double v_c = std::sqrt(mu / r_c);
+    const auto retro = state_to_elements({0.0, r_c, 0.0}, {v_c, 0.0, 0.0}, mu);
+    expect_true(retro.is_circular && retro.is_equatorial && retro.is_elliptical, "retrograde flags");
+    expect_near(retro.inclination_rad, u::kPi, 1e-12, "retrograde i = pi");
+    expect_near(retro.raan_rad, 0.0, 1e-15, "retrograde raan = 0");
+    expect_near(retro.arg_perigee_rad, 0.0, 1e-15, "retrograde argp = 0");
+    expect_near(retro.true_anomaly_rad, 1.5 * u::kPi, 1e-12, "retrograde true longitude = 3pi/2");
+
+    // finite-angle validation in elements_to_state
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double inf = std::numeric_limits<double>::infinity();
+    auto expect_throws = [&](auto fn, const char* label) {
+        bool caught = false;
+        try {
+            fn();
+        } catch (const std::domain_error&) {
+            caught = true;
+        }
+        expect_true(caught, label);
+    };
+    expect_throws([&] { (void)elements_to_state(1e7, 0.1, nan, 0.0, 0.0, 0.0, mu); }, "reject nan inc");
+    expect_throws([&] { (void)elements_to_state(1e7, 0.1, 0.0, inf, 0.0, 0.0, mu); }, "reject inf raan");
+    expect_throws([&] { (void)elements_to_state(1e7, 0.1, 0.0, 0.0, nan, 0.0, mu); }, "reject nan argp");
+    expect_throws([&] { (void)elements_to_state(1e7, 0.1, 0.0, 0.0, 0.0, inf, mu); }, "reject inf nu");
+
+    // invalid tolerance validation in state_to_elements
+    expect_throws([&] { (void)state_to_elements({r_c, 0.0, 0.0}, {0.0, v_c, 0.0}, mu, 0.0); }, "reject zero tol");
+    expect_throws([&] { (void)state_to_elements({r_c, 0.0, 0.0}, {0.0, v_c, 0.0}, mu, -1e-9); }, "reject neg tol");
+    expect_throws([&] { (void)state_to_elements({r_c, 0.0, 0.0}, {0.0, v_c, 0.0}, mu, nan); }, "reject nan tol");
+}
+
 } // namespace
 
 int main() {
     test_vector4_inclined_roundtrip();
     test_singular_cases();
+    test_parabolic_hyperbolic_retrograde_and_validation();
     if (g_failures > 0) {
         std::cerr << g_failures << " test failure(s)\n";
         return EXIT_FAILURE;

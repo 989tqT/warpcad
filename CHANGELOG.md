@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Phase 1 hardening: added finite-angle and positive-finite `tol` validation plus explicit `OrbitalElements::is_parabolic` flag in `orbital_elements.hpp`; added parabolic, hyperbolic, retrograde-equatorial, RK45 tolerance-sensitivity, and `max_rejected_per_step` bound tests.
 - Phase 0 closure fixes: guarded aggregate mass/CoM/inertia overflow in `project_validator.cpp` and `combine_mass_properties()`, enforced Jacobi off-diagonal convergence flag and non-finite result checks in `mat3.hpp`, rejected Windows Alternate Data Streams (`:`), clarified lexical vs filesystem path validation contract, renamed PRNG loop to deterministic mutation stress test, and added real NTFS junction / POSIX symlink escape tests.
 - Hardened Phase 0 core per audit: fail-closed path & Windows reparse-point checks (`project_validator.cpp`), locale-independent `std::from_chars` + strict RFC 3629 UTF-8 validation (`json.cpp`), synchronized schema enum/type validation + iterative 3-color `parent_id` cycle detection, scale-normalized `Mat3` Jacobi solver with trace residual check, zero-mass consistency check, and expanded scale/fuzz/security tests.
 - Hardened [docs/PHYSICS-CONVENTIONS.md](docs/PHYSICS-CONVENTIONS.md) and [docs/SPEC-v0.1.md](docs/SPEC-v0.1.md): renamed `uniform_homogeneous` to `fixed_centroid_lumped`, clarified Phase 4 rotational variable-mass control-volume boundary, separated conservation telemetry per quantity, and noted Phase 1 fixed-central-body assumption.

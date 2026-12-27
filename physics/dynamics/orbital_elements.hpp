@@ -24,6 +24,7 @@ struct OrbitalElements {
     bool is_circular = false;
     bool is_equatorial = false;
     bool is_elliptical = false;
+    bool is_parabolic = false;
 };
 
 struct StatePair {
@@ -58,6 +59,9 @@ inline OrbitalElements state_to_elements(const math::Vec3& r_vec,
     if (!std::isfinite(mu_m3_s2) || mu_m3_s2 <= 0.0) {
         throw std::domain_error("mu must be positive and finite");
     }
+    if (!std::isfinite(tol) || tol <= 0.0) {
+        throw std::domain_error("tol must be positive and finite");
+    }
     if (!r_vec.is_finite() || !v_vec.is_finite()) {
         throw std::domain_error("state vectors must be finite");
     }
@@ -90,6 +94,7 @@ inline OrbitalElements state_to_elements(const math::Vec3& r_vec,
     oe.is_equatorial = (n / h) < tol;
 
     const bool is_parabolic = std::abs(1.0 - e) < tol;
+    oe.is_parabolic = is_parabolic;
     if (!is_parabolic) {
         oe.semi_major_axis_m = -mu_m3_s2 / (2.0 * eps);
         oe.periapsis_m = oe.semi_major_axis_m * (1.0 - e);
@@ -186,6 +191,10 @@ inline StatePair elements_to_state(double semi_major_axis_m,
     }
     if (!std::isfinite(semi_major_axis_m)) {
         throw std::domain_error("semi-major axis must be finite");
+    }
+    if (!std::isfinite(inclination_rad) || !std::isfinite(raan_rad) ||
+        !std::isfinite(arg_perigee_rad) || !std::isfinite(true_anomaly_rad)) {
+        throw std::domain_error("orbital angles must be finite");
     }
     if (eccentricity < 1.0 && semi_major_axis_m <= 0.0) {
         throw std::domain_error("elliptical semi-major axis must be positive");
