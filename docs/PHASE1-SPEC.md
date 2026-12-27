@@ -169,7 +169,7 @@ All reference numbers below were cross-verified in parallel with **Wolfram Cloud
 - Period: `T = 5553.624271252228 s`
 - Specific energy: `eps = -29403392.24480119 J/kg`
 - Exact `t = T/4`: `r = (0, 6778137.0, 0) m`, `v = (-7668.558175407055, 0, 0) m/s`
-- Pass criteria (RK45 default tolerances, 10 orbits):
+- Pass criteria (RK45 `rtol = 1e-11`, 10 orbits):
   - Position error at `t = T` and `t = 10*T`: `<= 1.0 m` (relative `<= 1.5e-7`)
   - Velocity error: `<= 1e-3 m/s`
   - Relative `|Δeps / eps|` and `|Δh / h|`: `<= 1e-9`

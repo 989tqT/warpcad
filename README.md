@@ -2,7 +2,7 @@
 
 Desktop engineering workstation for designing spacecraft assemblies and simulating their physical motion in 3D space.
 
-Status: Phase 0 C++20 headless core (`warpcad_core`) implemented with unit and analytical tests. No GUI, CAD kernel, or orbital propagator binary exists yet.
+Status: Phase 0 complete + Phase 1 headless C++20 orbital dynamics engine (`warpcad_core`, `physics/`, `simulation/`) implemented with unit, analytical, and numerical convergence tests. No GUI, CAD kernel, or 3D viewport exists yet.
 
 ## Build & Test (Headless Core)
 
@@ -50,11 +50,17 @@ warpcad/
 │   ├── ROADMAP.md
 │   └── SPEC-v0.1.md
 ├── physics/
-│   └── mass_properties/       # analytical solids and parallel-axis combiner
+│   ├── dynamics/              # state7, conservation tags, orbital elements
+│   ├── gravity/               # point-mass central gravity
+│   ├── integrators/           # rk4 and dormand-prince rk45
+│   ├── mass_properties/       # analytical solids and parallel-axis combiner
+│   └── propulsion/            # engine spec, exhaust velocity, mass flow
 ├── schemas/
 │   └── project-v0.1.schema.json
+├── simulation/                # scenario config, immutable snapshots, runner
 ├── tests/
 │   ├── analytical/
+│   ├── numerical/
 │   └── unit/
 ├── .editorconfig
 ├── .gitattributes
@@ -68,7 +74,7 @@ warpcad/
 
 ## Non-Goals & Current Limitations
 
-- Headless library and test binaries only; no 3D viewport, CAD kernel (OCCT), GUI (Qt), or orbital propagation loop is implemented yet.
+- Headless library and test binaries only; no 3D viewport, CAD kernel (OCCT), or GUI (Qt) is implemented yet.
 - Not a game engine or pre-scripted animation tool; every trajectory and attitude response must come from a validated physical model.
 - Computational fluid dynamics (CFD), finite element analysis (FEA), and full multi-physics thermal/structural coupling are deferred beyond initial milestones.
 - Project license is intentionally undecided. Do not assume MIT, Apache-2.0, or GPL until a `LICENSE` file is added (see licensing constraints for Open CASCADE and Qt in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)).

@@ -31,4 +31,24 @@ if(BUILD_TESTING)
     add_executable(test_mass_properties tests/analytical/test_mass_properties.cpp)
     target_link_libraries(test_mass_properties PRIVATE warpcad_core)
     add_test(NAME analytical_mass_properties COMMAND test_mass_properties)
+
+    add_executable(test_inertial_coast tests/analytical/test_inertial_coast.cpp)
+    target_link_libraries(test_inertial_coast PRIVATE warpcad_core)
+    add_test(NAME analytical_inertial_coast COMMAND test_inertial_coast)
+
+    add_executable(test_kepler_orbit tests/analytical/test_kepler_orbit.cpp)
+    target_link_libraries(test_kepler_orbit PRIVATE warpcad_core)
+    add_test(NAME analytical_kepler_orbit COMMAND test_kepler_orbit)
+
+    add_executable(test_orbital_elements tests/analytical/test_orbital_elements.cpp)
+    target_link_libraries(test_orbital_elements PRIVATE warpcad_core)
+    add_test(NAME analytical_orbital_elements COMMAND test_orbital_elements)
+
+    add_executable(test_tsiolkovsky tests/analytical/test_tsiolkovsky.cpp)
+    target_link_libraries(test_tsiolkovsky PRIVATE warpcad_core)
+    add_test(NAME analytical_tsiolkovsky COMMAND test_tsiolkovsky)
+
+    add_executable(test_integrator_convergence tests/numerical/test_integrator_convergence.cpp)
+    target_link_libraries(test_integrator_convergence PRIVATE warpcad_core)
+    add_test(NAME numerical_integrator_convergence COMMAND test_integrator_convergence)
 endif()

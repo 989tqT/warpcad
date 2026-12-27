@@ -58,6 +58,10 @@ struct Vec3 {
         return std::isfinite(x) && std::isfinite(y) && std::isfinite(z);
     }
 
+    bool is_unit(double tol = 1e-9) const {
+        return is_finite() && std::abs(norm() - 1.0) <= tol;
+    }
+
     Vec3 normalized(double min_norm = 1e-12) const {
         const double n = norm();
         if (!std::isfinite(n) || n < min_norm) {
