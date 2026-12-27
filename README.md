@@ -18,7 +18,7 @@ ctest --test-dir build -C Release --output-on-failure
 
 - [docs/SPEC-v0.1.md](docs/SPEC-v0.1.md) — Product & Technical Specification v0.1 (scope, subsystems, physics requirements, component data model, UI layout, verification matrix, decisions).
 - [docs/PHASE1-SPEC.md](docs/PHASE1-SPEC.md) — Phase 1 Orbital Dynamics Engine specification (completed at `2ac8069`).
-- [docs/PHASE2-SPEC.md](docs/PHASE2-SPEC.md) — Phase 2 Spacecraft Assembly & 6-DOF Dynamics specification (planning baseline with verified analytical vectors).
+- [docs/PHASE2-SPEC.md](docs/PHASE2-SPEC.md) — Phase 2 Spacecraft Assembly & 6-DOF Dynamics specification v0.2 (`13 + N_tanks` state, separated rotational modes, Vectors A–F).
 - [docs/PHYSICS-CONVENTIONS.md](docs/PHYSICS-CONVENTIONS.md) — Normative math, frame, quaternion, variable-mass rocket, propellant distribution, ephemeris time-scale, and energy-tagging rules.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Module boundaries, coordinate/render separation, and candidate dependency evaluation (Open CASCADE, Basilisk, NASA GMAT, Orekit).
 - [docs/ROADMAP.md](docs/ROADMAP.md) — Phased implementation plan (Phase 0 through Phase 5) with concrete exit checks.

@@ -43,16 +43,17 @@ Exit checks:
 - Multi-body trajectory test matches published reference (e.g., GMAT or analytical benchmark).
 - Camera-relative rendering shows zero precision jitter at Earth-Sun (`1 AU`) and Jupiter (`5.2 AU`) scales.
 
-## Phase 4 — Advanced Dynamics (Level 2)
+## Phase 4 — Variable-Mass Rotational Control-Volume & Perturbations (Level 2 Complete)
 
 Deliverables:
-- Full 6-DOF rigid-body dynamics with quaternions and inertia tensor.
-- Off-axis thruster torque, RCS groups, reaction wheels, basic attitude controller.
+- Complete open-system variable-mass rotational control-volume dynamics ($\dot{\mathbf{I}}_{\mathrm{cm}}\vec\omega_B$ + ejected-mass angular-momentum flux / jet-damping terms), replacing Phase 2's `quasi_static_inertia` approximation.
+- RCS groups, reaction wheels, basic attitude controller.
 - Atmospheric drag (optional LEO model), SRP with shadow check, gravity-gradient torque.
 - Stability and telemetry strip charts + multi-run comparison.
 
 Exit checks:
-- Off-axis thrust matches $\mathbf{I}\dot{\vec\omega} = \vec r \times \vec F$.
+- Variable-mass rotational angular-momentum balance matches control-volume reference within tolerance.
+- Off-axis thrust matches $\mathbf{I}\dot{\vec\omega} = \vec r \times \vec F$ in constant-inertia mode.
 - Angular momentum conserved in torque-free rigid-body tumble (within tolerance).
 - Atmospheric drag vanishes identically outside atmosphere bounds / in vacuum mode.
 
