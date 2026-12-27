@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Contribution and security baseline docs ([CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md)).
 - Normative physics and coordinate conventions ([docs/PHYSICS-CONVENTIONS.md](docs/PHYSICS-CONVENTIONS.md)) covering control-volume rocket equation, scalar-first `q_BI` quaternions, `F_I`/`F_S`/`F_CM`/`F_L` frames, tank propellant distribution, ephemeris time scales, and energy conservation tagging.
 
+- Phase 2 Spacecraft Assembly & 6-DOF Dynamics specification ([docs/PHASE2-SPEC.md](docs/PHASE2-SPEC.md)) with assembly-to-mass-properties pipeline, `axial_settled` cylinder tank model, `State14` coupled 6-DOF equations, and Wolfram + Python verified analytical rigid-body vectors.
 - Phase 1 headless C++20 orbital dynamics engine (`physics/dynamics/`, `physics/gravity/`, `physics/propulsion/`, `physics/integrators/`, `simulation/`) with RK4, adaptive Dormand-Prince RK45, exact burn-window/flameout event splitting, classical orbital elements, conservation telemetry tagging, and 5 new analytical/numerical `CTest` suites.
 - Phase 1 Orbital Dynamics Engine specification ([docs/PHASE1-SPEC.md](docs/PHASE1-SPEC.md)) with governing ODEs, flameout clipping, RK4/RK45 contracts, classical orbital element conversions, and Wolfram + Python verified analytical test vectors.
 - Headless C++20 Phase 0 core (`CMakeLists.txt`, `core/math/`, `core/units/`, `core/coordinates/`, `core/validation/`, `core/project/`, `physics/mass_properties/`, `schemas/project-v0.1.schema.json`).

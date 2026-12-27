@@ -11,37 +11,26 @@ Deliverables (completed):
 - `core` module: SI unit types, scalar-first quaternion math (`q_BI`), coordinate frames (`F_I`, `F_S`, `F_CM`, `F_L`), scale-normalized `Mat3` Jacobi solver, bounded RFC 8259/UTF-8 JSON parser, JSON Schema Draft 2020-12 + hardened fail-closed project validator with cycle detection and Windows ADS/junction tests.
 - Cross-platform CMake/CTest + GitHub Actions matrix.
 
-## Phase 1 — Core Space Simulation (Level 1 — Active)
+## Phase 1 — Core Space Simulation (Level 1 — Completed)
 
-Normative spec: [PHASE1-SPEC.md](PHASE1-SPEC.md).
+Frozen at commit `2ac8069` with 5/5 remote CI checks passing (8/8 `CTest` targets across GCC, MSVC, Sanitizers; Clang + `docs-check` passing). Normative spec: [PHASE1-SPEC.md](PHASE1-SPEC.md).
 
-Deliverables:
-- Headless physics kernel: point-mass 3-DOF translation, two-body gravity, single throttleable engine, exact flameout clipping.
+Completed deliverables:
+- Headless physics kernel: `State7`, point-mass 3-DOF translation, two-body gravity, single throttleable engine, exact flameout/event clipping.
 - RK4 and adaptive Dormand-Prince RK45 integrators with bounded sub-stepping.
-- Classical orbital elements converter and deterministic `SimulationRunner` producing read-only snapshots.
+- Classical orbital elements converter (`is_circular`, `is_equatorial`, `is_elliptical`, `is_parabolic`) and deterministic `SimulationRunner`.
 - Analytical verification tests (`inertial_coast`, `kepler_orbit`, `orbital_elements`, `tsiolkovsky`, `integrator_convergence`).
-- Optional visualization/telemetry UI deferred until headless solver passes all analytical checks.
+- Minor API backlog item: add sensible upper-bound check on `state_to_elements(..., tol)` before exposing externally.
 
-Exit checks:
-- Zero-force coast test passes.
-- Two-body circular and eccentric Kepler orbit checks pass.
-- Engine cutoff produces zero thrust and zero artificial drag.
-- Tsiolkovsky delta-v matches analytical value within solver tolerance.
-- Integrator convergence order check passes.
+## Phase 2 — Spacecraft Assembly & 6-DOF Dynamics (Planning Active)
 
-## Phase 2 — Spacecraft CAD
+Normative spec: [PHASE2-SPEC.md](PHASE2-SPEC.md).
 
 Deliverables:
-- Hierarchical assembly tree (Structure, Propulsion, Power, Navigation, Thermal, Payload).
-- Component editor, material library, parametric shapes (and OCCT B-Rep integration if selected).
-- Live mass, CoM, and $3 \times 3$ inertia tensor recomputation.
-- Display modes: Solid, Wireframe, X-Ray, Section View.
-- Multi-tank propellant routing.
-
-Exit checks:
-- Moving components updates CoM and inertia strictly per parallel-axis theorem.
-- Analytical solid inertia tests (box, cylinder, hollow tube, sphere) match expected tensors.
-- Propellant drain updates total mass, CoM, and inertia in real time.
+- `cad/assembly` model connecting validated project components, `fixed_centroid_lumped` / `axial_settled` tank fill models, and body-mounted thrusters to live `MassProperties`.
+- Coupled 6-DOF rigid-body dynamics (`State14`, scalar-first `q_BI`, Euler's equations in `F_CM`, thruster lever-arm torques) keeping Phase 1 3-DOF interface intact.
+- Analytical rigid-body tests (axisymmetric precession, off-axis torque, tank CoM/inertia shift, coupled orbital tumble conservation).
+- GUI, 3D viewport, and Open CASCADE B-Rep remain deferred until headless assembly + 6-DOF pass verification.
 
 ## Phase 3 — Solar System Environment
 
