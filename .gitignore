@@ -1,0 +1,81 @@
+# build output
+build/
+out/
+dist/
+bin/
+lib/
+cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+CTestTestfile.cmake
+Testing/
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.so.*
+*.dylib
+*.dll
+*.exe
+*.pdb
+*.ilk
+*.exp
+*.pch
+*.idb
+*.ipch
+
+# qt and cmake user state
+CMakeUserPresets.json
+*.pro.user*
+*.autosave
+*_autogen/
+*.moc
+ui_*.h
+qrc_*.cpp
+
+# python cache and env
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# vcpkg and conan
+vcpkg_installed/
+.conan/
+conanbuild*.sh
+conanrun*.sh
+
+# local simulation output
+*.csv
+*.parquet
+*.h5
+*.hdf5
+*.log
+telemetry_out/
+
+# ide and editor state
+.vs/
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.swp
+*.swo
+*~
+
+# os clutter
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# secret and env file
+.env
+.env.*
+!.env.example
+*.pem
+*.key

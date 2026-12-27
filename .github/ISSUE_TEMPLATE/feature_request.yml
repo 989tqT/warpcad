@@ -1,0 +1,39 @@
+name: Feature or spec proposal
+description: Propose a physics model, CAD feature, telemetry module, or spec revision.
+title: "[spec]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: phase
+    attributes:
+      label: Target phase
+      options:
+        - Phase 0 - Technical Foundation
+        - Phase 1 - Core Space Simulation
+        - Phase 2 - Spacecraft CAD
+        - Phase 3 - Solar System Environment
+        - Phase 4 - Advanced Dynamics
+        - Phase 5 - Engineering Expansion
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / engineering question
+      description: What calculation, design step, or analysis question does this enable?
+    validations:
+      required: true
+  - type: textarea
+    id: model
+    attributes:
+      label: Physical model & assumptions
+      description: Equations, SI units, reference frame, and known limitations. Mark N/A for pure UI/infra changes.
+    validations:
+      required: true
+  - type: textarea
+    id: verification
+    attributes:
+      label: Verification plan
+      description: Analytical check, conservation invariant, convergence test, or regression test.
+    validations:
+      required: true

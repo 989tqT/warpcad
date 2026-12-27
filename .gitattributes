@@ -1,0 +1,25 @@
+# normalize line ending across platform
+* text=auto eol=lf
+
+# windows script
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# binary asset
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.ico binary
+*.pdf binary
+*.step binary
+*.stp binary
+*.iges binary
+*.igs binary
+*.brep binary
+*.stl binary
+*.glb binary
+*.bin binary
+*.zip binary
+*.7z binary

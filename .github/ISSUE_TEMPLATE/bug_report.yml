@@ -1,0 +1,47 @@
+name: Bug report
+description: Report a physics discrepancy, CAD issue, UI defect, or documentation error.
+title: "[bug]: "
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Subsystem
+      options:
+        - core (units, frames, project format)
+        - cad (geometry, assembly, mass properties)
+        - physics (6-dof, gravity, propulsion, environment)
+        - simulation (integrator, time control, logging)
+        - visualization (3d viewport, vectors, plots)
+        - ui (workstation layout, inspector, explorer)
+        - docs / ci
+    validations:
+      required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: What failed, and what did you expect instead?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction steps
+      description: Include initial conditions, reference frame, solver, timestep, or doc path.
+    validations:
+      required: true
+  - type: textarea
+    id: verification
+    attributes:
+      label: Expected vs observed values
+      description: Include SI units, error tolerances, or reference check (analytical Kepler, Tsiolkovsky, etc.).
+    validations:
+      required: false
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      placeholder: "e.g. Windows 11, commit abc1234"
+    validations:
+      required: false

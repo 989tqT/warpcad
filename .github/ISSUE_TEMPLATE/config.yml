@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Product & Technical Spec v0.1
+    url: https://github.com/989tqT/warpcad/blob/main/docs/SPEC-v0.1.md
+    about: Check scope, physics invariants, and roadmap before proposing features.
