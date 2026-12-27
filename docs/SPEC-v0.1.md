@@ -130,7 +130,7 @@ Per-engine parameters:
 - Fuel type, linked tank ID(s), chamber pressure (`Pa`, display/model parameter when modeled).
 
 Requirements:
-- Propellant drains linked tanks; tank fill updates total mass, CoM, and inertia tensor according to the tank's declared distribution model (`uniform_homogeneous` default or `axial_settled`; fluid sloshing is out of scope for Level 1–2; see [PHYSICS-CONVENTIONS.md](PHYSICS-CONVENTIONS.md)).
+- Propellant drains linked tanks; tank fill updates total mass, CoM, and inertia tensor according to the tank's declared distribution model (`fixed_centroid_lumped` approximation by default, or `axial_settled`; fluid sloshing is out of scope for Level 1–2; see [PHYSICS-CONVENTIONS.md](PHYSICS-CONVENTIONS.md)).
 - Engine flameout occurs cleanly when linked propellant reaches `0.0 kg`.
 - Asymmetric thrust or off-axis CoM produces physical torque automatically.
 

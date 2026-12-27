@@ -1,0 +1,45 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-msvc
+            os: windows-latest
+            compiler: msvc
+            configure_flags: ""
+          - name: linux-gcc
+            os: ubuntu-latest
+            compiler: gcc
+            configure_flags: "-DCMAKE_CXX_COMPILER=g++"
+          - name: linux-clang
+            os: ubuntu-latest
+            compiler: clang
+            configure_flags: "-DCMAKE_CXX_COMPILER=clang++"
+
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure CMake
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release ${{ matrix.configure_flags }}
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure

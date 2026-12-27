@@ -2,7 +2,17 @@
 
 Desktop engineering workstation for designing spacecraft assemblies and simulating their physical motion in 3D space.
 
-Status: specification and architecture stage (`v0.1`). No runnable binary or build system exists in this repository yet.
+Status: Phase 0 C++20 headless core (`warpcad_core`) implemented with unit and analytical tests. No GUI, CAD kernel, or orbital propagator binary exists yet.
+
+## Build & Test (Headless Core)
+
+Requires CMake `>= 3.20` and a C++20 compiler (`MSVC`, `GCC`, or `Clang`). Zero third-party dependencies.
+
+```powershell
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release
+ctest --test-dir build -C Release --output-on-failure
+```
 
 ## Documentation
 
@@ -22,17 +32,33 @@ warpcad/
 ├── .github/
 │   ├── ISSUE_TEMPLATE/        # bug report and spec proposal forms
 │   ├── pull_request_template.md
-│   └── workflows/docs-check.yml
+│   └── workflows/
+│       ├── ci.yml             # windows msvc + linux gcc/clang build and ctest
+│       └── docs-check.yml     # required files, yaml syntax, markdown links
+├── core/
+│   ├── coordinates/frames.hpp
+│   ├── math/                  # vec3, mat3, quat, rigid transforms
+│   ├── project/               # v0.1 project validator
+│   ├── units/si_units.hpp
+│   └── validation/            # bounded strict json parser
 ├── docs/
 │   ├── ARCHITECTURE.md
 │   ├── GIT_WORKFLOW.md
 │   ├── PHYSICS-CONVENTIONS.md
 │   ├── ROADMAP.md
 │   └── SPEC-v0.1.md
+├── physics/
+│   └── mass_properties/       # analytical solids and parallel-axis combiner
+├── schemas/
+│   └── project-v0.1.schema.json
+├── tests/
+│   ├── analytical/
+│   └── unit/
 ├── .editorconfig
 ├── .gitattributes
 ├── .gitignore
 ├── CHANGELOG.md
+├── CMakeLists.txt
 ├── CONTRIBUTING.md
 ├── README.md
 └── SECURITY.md
@@ -40,7 +66,7 @@ warpcad/
 
 ## Non-Goals & Current Limitations
 
-- No compiled application, CAD kernel integration, or physics solver code is checked in yet.
+- Headless library and test binaries only; no 3D viewport, CAD kernel (OCCT), GUI (Qt), or orbital propagation loop is implemented yet.
 - Not a game engine or pre-scripted animation tool; every trajectory and attitude response must come from a validated physical model.
 - Computational fluid dynamics (CFD), finite element analysis (FEA), and full multi-physics thermal/structural coupling are deferred beyond initial milestones.
 - Project license is intentionally undecided. Do not assume MIT, Apache-2.0, or GPL until a `LICENSE` file is added (see licensing constraints for Open CASCADE and Qt in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)).

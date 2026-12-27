@@ -22,7 +22,7 @@ warpCAD distinguishes four explicit frames. Never conflate them.
 
 | Frame ID | Origin | Orientation | Role |
 | --- | --- | --- | --- |
-| `F_I` (Global Inertial / Barycentric) | Central body center (Phase 1 2-body) or Solar System Barycenter (Phase 3 N-body) | ICRF / J2000-aligned inertial axes | **Sole numerical integration frame** |
+| `F_I` (Global Inertial / Barycentric) | Central body center (Phase 1 2-body, assuming central body fixed in an inertial frame) or Solar System Barycenter (Phase 3+ N-body) | ICRF / J2000-aligned inertial axes | **Sole numerical integration frame** |
 | `F_S` (Structural Body Frame) | Fixed CAD datum on spacecraft assembly | Fixed to spacecraft hull | CAD part placement, attachment ports, thruster mount positions |
 | `F_CM` (Instantaneous CoM Frame) | Instantaneous center of mass $\vec r_{\mathrm{cm}}$ | Parallel to `F_S` | Rigid-body rotational integration and inertia tensor $\mathbf{I}_{\mathrm{cm}}$ |
 | `F_L` (Local Analysis / Render Frame) | Selected celestial body or camera origin | Same as `F_I` (or explicitly specified rotating frame) | Telemetry readability, orbital elements, camera-relative `float32` rendering |
@@ -77,7 +77,7 @@ In `F_CM` (body axes centered at instantaneous CoM):
 $$\mathbf{I}_{\mathrm{cm}} \dot{\vec\omega}_B + \vec\omega_B \times (\mathbf{I}_{\mathrm{cm}} \vec\omega_B) + \dot{\mathbf{I}}_{\mathrm{cm}} \vec\omega_B = \sum \vec\tau_B$$
 
 - Thruster lever-arm torque: $\vec\tau_k = (\vec r_{k,S} - \vec r_{\mathrm{cm}}) \times \vec F_{k,B}$.
-- Explicit Phase 4 caveat: jet-damping torque from propellant mass flow leaving the rotating control volume is **not** modeled in Phase 1–3; when enabled in Phase 4+, it must be declared explicitly as a separate term and verified against variable-mass rigid-body references.
+- Explicit Phase 4 caveat: writing $\dot{\mathbf{I}}_{\mathrm{cm}} \vec\omega_B$ alone does **not** account for the angular-momentum flux carried away by ejected propellant (jet damping / Coriolis control-volume terms). Phase 1–3 do not model variable-mass rotational coupling. Before claiming full variable-mass 6-DOF fidelity in Phase 4+, specify and independently verify the complete control-volume angular-momentum balance.
 - Parallel-axis theorem (combining component $i$ with mass $m_i$, CoM $\vec r_i$ in `F_S`, rotation $\mathbf{R}_{iS}$ from component local frame to `F_S`, and local inertia $\mathbf{I}_i$):
   $$\vec r_{\mathrm{cm}} = \frac{\sum_i m_i \vec r_i}{\sum_i m_i}, \qquad \vec d_i = \vec r_i - \vec r_{\mathrm{cm}}$$
   $$\mathbf{I}_{\mathrm{cm}} = \sum_i \left( \mathbf{R}_{iS} \mathbf{I}_i \mathbf{R}_{iS}^T + m_i \left[ (\vec d_i \cdot \vec d_i)\mathbf{E}_3 - \vec d_i \vec d_i^T \right] \right)$$
@@ -89,10 +89,10 @@ $$\mathbf{I}_{\mathrm{cm}} \dot{\vec\omega}_B + \vec\omega_B \times (\mathbf{I}_
 Fuel depletion affects $m$, $\vec r_{\mathrm{cm}}$, and $\mathbf{I}_{\mathrm{cm}}$. To avoid unstated geometry guesses:
 
 - **Phase 1 (point-mass 3-DOF):** propellant treated as scalar mass; CoM/inertia updates inactive and reported as `point_mass_mode`.
-- **Phase 2–4 baseline tank model:** each tank declares a simple geometric volume (cylinder or sphere), local tank axis, fill fraction $f \in [0, 1]$, and uniform liquid density $\rho$.
-  - Default fill model: **homogeneous uniform-density shrinkage or axis-aligned planar fill** (selectable per tank and recorded in the project schema; default is `uniform_homogeneous` where tank CoM stays at tank geometric center and inertia scales linearly with $f$, explicitly disclosing no sloshing and no ullage shift).
-  - Optional `axial_settled` mode (Phase 2+): propellant settles from one end of a cylinder along its declared local axis (height $h = f L$), shifting tank CoM and axial/transverse moments analytically.
-- **Fluid sloshing** is explicitly out of scope for Level 1–2 and must not be implied by the UI.
+- **Phase 2–4 baseline tank models** (explicitly distinguish approximation from fluid physics):
+  - `fixed_centroid_lumped` (default simple approximation): propellant mass scales linearly with fill fraction $f \in [0, 1]$, tank CoM stays fixed at geometric tank center, and tank inertia scales linearly with $f$. This is a lumped mass approximation — **not** a physical liquid-draining simulation.
+  - `axial_settled` (Phase 2+): propellant settles from one end of a cylinder along its declared local axis (fill height $h = f L$), shifting tank CoM and axial/transverse inertia moments analytically.
+  - `fluid_sloshing`: relative motion of liquid propellant. Explicitly **out of scope** for Level 1–2 and must not be implied by the UI.
 
 ---
 
@@ -115,14 +115,15 @@ Rules:
 
 ---
 
-## 8. Energy & Momentum Telemetry Classification
+## 8. Conservation Telemetry Classification
 
-Conservation telemetry depends on the active force model:
+Conservation status is tracked **independently per quantity** and decided by the active physical formulation — not merely by force-type label:
 
-| Active Force Configuration | Specific Orbital Energy $\varepsilon$ | Angular Momentum $\vec h$ |
+| Quantity | Conserved Check Conditions | Diagnostic-Only Examples |
 | --- | --- | --- |
-| Central static 2-body point mass only | `conserved_check` | `conserved_check` |
-| Zero force, zero torque (coasting) | `conserved_check` (kinetic) | `conserved_check` |
-| Active thrust, drag, SRP, external pulse, or time-varying N-body field | `diagnostic_only` (non-conservative) | `diagnostic_only` (unless torque-free) |
+| `linear_momentum` | Zero net external force (closed/free system) | Central gravity (unless central body integrated too), thrust, drag, external pulses |
+| `angular_momentum` | Zero net external torque about reference point (e.g., central force about origin, torque-free rigid body) | Non-central/off-axis thrust, drag torque, gravity-gradient torque, external torque |
+| `orbital_specific_energy` | Static time-independent conservative central field only (no thrust, drag, or time-varying bodies) | Active thrust, atmospheric drag, non-conservative SRP, prescribed-ephemeris N-body |
+| `total_mechanical_energy` | Fully integrated conservative system with potential-derived forces only (e.g., closed N-body, idealized conservative potential) | Atmospheric drag, chemical thrust, non-conservative SRP/eclipse switching, prescribed external motion |
 
-UI and exported CSV metadata must tag conservation status accurately so users do not mistake intentional burn energy changes for numerical drift.
+Note: idealized SRP without eclipse switching can be modeled via a conservative potential in restricted cases; drag is strictly non-conservative. UI and exported CSV metadata must tag each of the four quantities separately.

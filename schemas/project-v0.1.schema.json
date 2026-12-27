@@ -1,0 +1,97 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/989tqT/warpcad/schemas/project-v0.1.schema.json",
+  "title": "warpCAD Project Document v0.1.0",
+  "type": "object",
+  "required": ["schema_version", "project", "components"],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "0.1.0"
+    },
+    "project": {
+      "type": "object",
+      "required": ["id", "name", "reference_frame"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "epoch_utc": { "type": "string" },
+        "reference_frame": { "type": "string", "minLength": 1 }
+      }
+    },
+    "components": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 4096,
+      "items": {
+        "type": "object",
+        "required": ["id", "category", "transform", "mass_properties"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "parent_id": { "type": ["string", "null"] },
+          "name": { "type": "string" },
+          "category": {
+            "enum": ["structure", "propulsion", "power", "navigation", "thermal", "payload"]
+          },
+          "enabled": { "type": "boolean" },
+          "geometry": {
+            "type": "object",
+            "properties": {
+              "type": { "enum": ["parametric", "brep_ref"] },
+              "asset_path": { "type": ["string", "null"] }
+            }
+          },
+          "transform": {
+            "type": "object",
+            "required": ["position_m", "orientation_quat_wxyz"],
+            "properties": {
+              "position_m": { "$ref": "#/$defs/vec3" },
+              "orientation_quat_wxyz": { "$ref": "#/$defs/quat_wxyz" }
+            }
+          },
+          "mass_properties": {
+            "type": "object",
+            "required": ["dry_mass_kg", "inertia_tensor_kg_m2"],
+            "properties": {
+              "dry_mass_kg": { "type": "number", "minimum": 0 },
+              "propellant_mass_kg": { "type": "number", "minimum": 0 },
+              "inertia_tensor_kg_m2": { "$ref": "#/$defs/mat3" },
+              "tank_distribution": {
+                "enum": ["fixed_centroid_lumped", "axial_settled"]
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "vec3": {
+      "type": "array",
+      "prefixItems": [
+        { "type": "number" },
+        { "type": "number" },
+        { "type": "number" }
+      ],
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "quat_wxyz": {
+      "type": "array",
+      "prefixItems": [
+        { "type": "number" },
+        { "type": "number" },
+        { "type": "number" },
+        { "type": "number" }
+      ],
+      "minItems": 4,
+      "maxItems": 4
+    },
+    "mat3": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": { "$ref": "#/$defs/vec3" }
+    }
+  }
+}
