@@ -55,4 +55,12 @@ if(BUILD_TESTING)
     add_executable(test_assembly_mass_shift tests/analytical/test_assembly_mass_shift.cpp)
     target_link_libraries(test_assembly_mass_shift PRIVATE warpcad_core)
     add_test(NAME analytical_assembly_mass_shift COMMAND test_assembly_mass_shift)
+
+    add_executable(test_rigid_body_6dof tests/analytical/test_rigid_body_6dof.cpp)
+    target_link_libraries(test_rigid_body_6dof PRIVATE warpcad_core)
+    add_test(NAME analytical_rigid_body_6dof COMMAND test_rigid_body_6dof)
+
+    add_executable(test_rigid_body_convergence tests/numerical/test_rigid_body_convergence.cpp)
+    target_link_libraries(test_rigid_body_convergence PRIVATE warpcad_core)
+    add_test(NAME numerical_rigid_body_convergence COMMAND test_rigid_body_convergence)
 endif()

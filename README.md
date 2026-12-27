@@ -54,9 +54,9 @@ warpcad/
 │   ├── ROADMAP.md
 │   └── SPEC-v0.1.md
 ├── physics/
-│   ├── dynamics/              # state7, conservation tags, orbital elements
+│   ├── dynamics/              # state7, rigid-body augmented state, conservation tags, orbital elements
 │   ├── gravity/               # point-mass central gravity
-│   ├── integrators/           # rk4 and dormand-prince rk45
+│   ├── integrators/           # rk4, dormand-prince rk45, rigid-body rk45
 │   ├── mass_properties/       # analytical solids and parallel-axis combiner
 │   └── propulsion/            # engine spec, exhaust velocity, mass flow
 ├── schemas/
