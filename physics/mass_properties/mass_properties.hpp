@@ -16,17 +16,25 @@ struct MassProperties {
     math::Vec3 com_m{};                               // relative to declared frame origin
     math::Mat3 inertia_kg_m2 = math::Mat3::zero();    // symmetric tensor about com_m
 
-    bool is_valid_inertia(double sym_tol = 1e-10, double eig_tol = 1e-10) const {
+    bool is_valid_inertia(double sym_abs_tol = 0.0, double sym_rel_tol = 1e-10,
+                          double eig_abs_tol = 0.0, double eig_rel_tol = 1e-11,
+                          double zero_mass_inertia_tol = 1e-15) const {
         if (!std::isfinite(mass_kg) || mass_kg < 0.0 || !com_m.is_finite() ||
-            !inertia_kg_m2.is_finite() || !inertia_kg_m2.is_symmetric(sym_tol)) {
+            !inertia_kg_m2.is_finite() ||
+            !inertia_kg_m2.is_symmetric(sym_abs_tol, sym_rel_tol)) {
             return false;
         }
-        const auto eig = inertia_kg_m2.symmetric_eigenvalues(sym_tol);
-        if (eig[0] < -eig_tol || eig[1] < -eig_tol || eig[2] < -eig_tol) {
+        const double scale = inertia_kg_m2.max_abs_entry();
+        if (mass_kg == 0.0) {
+            return scale <= zero_mass_inertia_tol;
+        }
+        const auto eig = inertia_kg_m2.symmetric_eigenvalues(sym_abs_tol, sym_rel_tol);
+        const double tol = eig_abs_tol + eig_rel_tol * scale;
+        if (eig[0] < -tol || eig[1] < -tol || eig[2] < -tol) {
             return false;
         }
         // principal moment triangle inequality: i_max <= i_mid + i_min
-        return eig[2] <= eig[0] + eig[1] + eig_tol * (1.0 + std::abs(eig[2]));
+        return eig[2] <= eig[0] + eig[1] + tol;
     }
 };
 

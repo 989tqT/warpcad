@@ -5,13 +5,68 @@
 #include "physics/mass_properties/mass_properties.hpp"
 
 #include <fstream>
+#include <map>
 #include <set>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace warpcad::project {
 namespace {
 
 namespace fs = std::filesystem;
 using validation::JsonValue;
+
+enum class LinkCheckStatus {
+    RegularOrDir,
+    Missing,
+    IsReparseOrSymlink,
+    Error,
+};
+
+LinkCheckStatus inspect_no_follow(const fs::path& p, std::string& error_out) {
+#ifdef _WIN32
+    const DWORD attrs = GetFileAttributesW(p.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES) {
+        const DWORD gle = GetLastError();
+        if (gle == ERROR_FILE_NOT_FOUND || gle == ERROR_PATH_NOT_FOUND) {
+            return LinkCheckStatus::Missing;
+        }
+        error_out = "cannot inspect path attributes (win32 error " + std::to_string(gle) + ")";
+        return LinkCheckStatus::Error;
+    }
+    if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        error_out = "path must not traverse symlink or reparse point";
+        return LinkCheckStatus::IsReparseOrSymlink;
+    }
+    return LinkCheckStatus::RegularOrDir;
+#else
+    std::error_code ec;
+    const fs::file_status st = fs::symlink_status(p, ec);
+    if (ec) {
+        if (ec == std::errc::no_such_file_or_directory) {
+            return LinkCheckStatus::Missing;
+        }
+        error_out = "cannot inspect path status: " + ec.message();
+        return LinkCheckStatus::Error;
+    }
+    if (st.type() == fs::file_type::not_found) {
+        return LinkCheckStatus::Missing;
+    }
+    if (fs::is_symlink(st)) {
+        error_out = "path must not traverse symlink";
+        return LinkCheckStatus::IsReparseOrSymlink;
+    }
+    return LinkCheckStatus::RegularOrDir;
+#endif
+}
 
 bool has_non_empty_string(const JsonValue& obj, std::string_view key, std::string* out = nullptr) {
     const JsonValue* v = obj.find(key);
@@ -72,6 +127,14 @@ bool is_allowed_category(std::string_view cat) {
            cat == "navigation" || cat == "thermal" || cat == "payload";
 }
 
+bool is_allowed_geometry_type(std::string_view t) {
+    return t == "parametric" || t == "brep_ref";
+}
+
+bool is_allowed_tank_distribution(std::string_view t) {
+    return t == "fixed_centroid_lumped" || t == "axial_settled";
+}
+
 bool is_path_within(const fs::path& root_canon, const fs::path& target_canon) {
     auto r = root_canon.begin();
     auto t = target_canon.begin();
@@ -83,17 +146,54 @@ bool is_path_within(const fs::path& root_canon, const fs::path& target_canon) {
     return true;
 }
 
+// iterative 3-color cycle detection across single-parent assembly graph
+void check_parent_cycles(const std::set<std::string>& ids,
+                         const std::map<std::string, std::string>& parent_of,
+                         std::vector<std::string>& errors) {
+    // 0 = unvisited, 1 = visiting, 2 = done
+    std::map<std::string, int> color;
+    for (const auto& start : ids) {
+        if (color[start] != 0) {
+            continue;
+        }
+        std::vector<std::string> chain;
+        std::string cur = start;
+        bool has_parent = true;
+        while (has_parent) {
+            const int state = color[cur];
+            if (state == 1) {
+                errors.push_back("parent_id cycle detected involving component: " + cur);
+                break;
+            }
+            if (state == 2) {
+                break;
+            }
+            color[cur] = 1;
+            chain.push_back(cur);
+            const auto it = parent_of.find(cur);
+            if (it == parent_of.end()) {
+                has_parent = false;
+            } else {
+                cur = it->second;
+            }
+        }
+        for (const auto& node : chain) {
+            color[node] = 2;
+        }
+    }
+}
+
 } // namespace
 
 bool validate_asset_path(const fs::path& project_root,
                          std::string_view asset_path,
                          std::size_t max_asset_bytes,
+                         bool allow_missing,
                          std::string& error_out) {
     if (asset_path.empty()) {
         error_out = "asset_path cannot be empty";
         return false;
     }
-    // reject null byte and windows drive/unc prefixes
     if (asset_path.find('\0') != std::string_view::npos) {
         error_out = "asset_path contains null byte";
         return false;
@@ -130,22 +230,30 @@ bool validate_asset_path(const fs::path& project_root,
         return false;
     }
 
-    // inspect each path component on disk to reject symlink/reparse points
+    // fail closed on any non-missing inspection error or reparse/symlink segment
     fs::path cur = root_canon;
+    bool saw_missing = false;
     for (const auto& part : rel) {
         if (part == "." || part.empty()) {
             continue;
         }
         cur /= part;
-        const fs::file_status st = fs::symlink_status(cur, ec);
-        if (ec) {
-            // missing file allowed only if lexical checks passed
-            return true;
-        }
-        if (fs::is_symlink(st)) {
-            error_out = "asset_path must not traverse symlinks";
+        const LinkCheckStatus status = inspect_no_follow(cur, error_out);
+        if (status == LinkCheckStatus::IsReparseOrSymlink || status == LinkCheckStatus::Error) {
             return false;
         }
+        if (status == LinkCheckStatus::Missing) {
+            saw_missing = true;
+            break;
+        }
+    }
+
+    if (saw_missing) {
+        if (!allow_missing) {
+            error_out = "asset file does not exist";
+            return false;
+        }
+        return true;
     }
 
     const fs::path target_canon = fs::weakly_canonical(project_root / rel, ec);
@@ -154,12 +262,19 @@ bool validate_asset_path(const fs::path& project_root,
         return false;
     }
 
-    if (fs::is_regular_file(target_canon, ec) && !ec) {
-        const auto sz = fs::file_size(target_canon, ec);
-        if (ec || sz > max_asset_bytes) {
-            error_out = "asset file exceeds size limit";
-            return false;
-        }
+    const fs::file_status st = fs::symlink_status(target_canon, ec);
+    if (ec) {
+        error_out = "cannot verify asset file status: " + ec.message();
+        return false;
+    }
+    if (!fs::is_regular_file(st)) {
+        error_out = "asset_path must refer to a regular file";
+        return false;
+    }
+    const auto sz = fs::file_size(target_canon, ec);
+    if (ec || sz > max_asset_bytes) {
+        error_out = "asset file exceeds size limit";
+        return false;
     }
     return true;
 }
@@ -202,6 +317,11 @@ ValidationReport validate_project_json(std::string_view json_text,
         if (!has_non_empty_string(*proj, "reference_frame")) {
             report.errors.push_back("missing project.reference_frame");
         }
+        if (const JsonValue* ep = proj->find("epoch_utc")) {
+            if (!ep->is_string()) {
+                report.errors.push_back("project.epoch_utc must be a string");
+            }
+        }
     }
 
     const JsonValue* comps = root.find("components");
@@ -219,7 +339,7 @@ ValidationReport validate_project_json(std::string_view json_text,
     }
 
     std::set<std::string> ids;
-    std::vector<std::string> parent_refs;
+    std::map<std::string, std::string> raw_parent_of;
     double total_dry_mass = 0.0;
 
     for (std::size_t i = 0; i < comps->as_array().size(); ++i) {
@@ -231,18 +351,34 @@ ValidationReport validate_project_json(std::string_view json_text,
         }
 
         std::string id;
+        bool has_valid_id = false;
         if (!has_non_empty_string(c, "id", &id)) {
             report.errors.push_back(prefix + "missing id");
         } else if (!ids.insert(id).second) {
             report.errors.push_back(prefix + "duplicate component id: " + id);
+        } else {
+            has_valid_id = true;
         }
 
-        const JsonValue* parent = c.find("parent_id");
-        if (parent && !parent->is_null()) {
-            if (!parent->is_string() || parent->as_string().empty()) {
-                report.errors.push_back(prefix + "invalid parent_id");
-            } else {
-                parent_refs.push_back(parent->as_string());
+        if (const JsonValue* parent = c.find("parent_id")) {
+            if (!parent->is_null()) {
+                if (!parent->is_string() || parent->as_string().empty()) {
+                    report.errors.push_back(prefix + "invalid parent_id");
+                } else if (has_valid_id) {
+                    raw_parent_of[id] = parent->as_string();
+                }
+            }
+        }
+
+        if (const JsonValue* nm = c.find("name")) {
+            if (!nm->is_string()) {
+                report.errors.push_back(prefix + "name must be a string");
+            }
+        }
+
+        if (const JsonValue* en = c.find("enabled")) {
+            if (!en->is_bool()) {
+                report.errors.push_back(prefix + "enabled must be a boolean");
             }
         }
 
@@ -251,17 +387,27 @@ ValidationReport validate_project_json(std::string_view json_text,
             report.errors.push_back(prefix + "invalid category");
         }
 
-        const JsonValue* geom = c.find("geometry");
-        if (geom && geom->is_object()) {
-            const JsonValue* ap = geom->find("asset_path");
-            if (ap && !ap->is_null()) {
-                if (!ap->is_string()) {
-                    report.errors.push_back(prefix + "geometry.asset_path must be string or null");
-                } else {
-                    std::string path_err;
-                    if (!validate_asset_path(project_root, ap->as_string(),
-                                             limits.max_asset_bytes, path_err)) {
-                        report.errors.push_back(prefix + path_err);
+        if (const JsonValue* geom = c.find("geometry")) {
+            if (!geom->is_object()) {
+                report.errors.push_back(prefix + "geometry must be an object");
+            } else {
+                if (const JsonValue* gt = geom->find("type")) {
+                    if (!gt->is_string() || !is_allowed_geometry_type(gt->as_string())) {
+                        report.errors.push_back(prefix + "invalid geometry.type");
+                    }
+                }
+                if (const JsonValue* ap = geom->find("asset_path")) {
+                    if (!ap->is_null()) {
+                        if (!ap->is_string()) {
+                            report.errors.push_back(prefix + "geometry.asset_path must be string or null");
+                        } else {
+                            std::string path_err;
+                            if (!validate_asset_path(project_root, ap->as_string(),
+                                                     limits.max_asset_bytes,
+                                                     limits.allow_missing_assets, path_err)) {
+                                report.errors.push_back(prefix + path_err);
+                            }
+                        }
                     }
                 }
             }
@@ -297,6 +443,11 @@ ValidationReport validate_project_json(std::string_view json_text,
             if (pm && (!pm->is_number() || pm->as_number() < 0.0)) {
                 report.errors.push_back(prefix + "invalid propellant_mass_kg");
             }
+            if (const JsonValue* td = mp->find("tank_distribution")) {
+                if (!td->is_string() || !is_allowed_tank_distribution(td->as_string())) {
+                    report.errors.push_back(prefix + "invalid mass_properties.tank_distribution");
+                }
+            }
 
             math::Mat3 inertia;
             const JsonValue* iv = mp->find("inertia_tensor_kg_m2");
@@ -309,17 +460,21 @@ ValidationReport validate_project_json(std::string_view json_text,
                     inertia,
                 };
                 if (!check.is_valid_inertia()) {
-                    report.errors.push_back(prefix + "inertia tensor violates symmetry or triangle inequality");
+                    report.errors.push_back(prefix + "inertia tensor violates symmetry, zero-mass consistency, or triangle inequality");
                 }
             }
         }
     }
 
-    for (const auto& pid : parent_refs) {
+    std::map<std::string, std::string> resolved_parent_of;
+    for (const auto& [child, pid] : raw_parent_of) {
         if (ids.find(pid) == ids.end()) {
             report.errors.push_back("unresolved parent_id reference: " + pid);
+        } else {
+            resolved_parent_of[child] = pid;
         }
     }
+    check_parent_cycles(ids, resolved_parent_of, report.errors);
 
     if (total_dry_mass <= 0.0) {
         report.errors.push_back("total spacecraft dry mass must be greater than zero");
@@ -333,17 +488,20 @@ ValidationReport validate_project_json(std::string_view json_text,
 
 ValidationReport validate_project_file(const fs::path& file_path, const ProjectLimits& limits) {
     ValidationReport report;
-    std::error_code ec;
-    const fs::file_status st = fs::symlink_status(file_path, ec);
-    if (ec || !fs::exists(st)) {
+    std::string link_err;
+    const LinkCheckStatus link_status = inspect_no_follow(file_path, link_err);
+    if (link_status == LinkCheckStatus::Missing) {
         report.errors.push_back("project file does not exist");
         return report;
     }
-    if (fs::is_symlink(st)) {
-        report.errors.push_back("project file must not be a symlink");
+    if (link_status == LinkCheckStatus::IsReparseOrSymlink || link_status == LinkCheckStatus::Error) {
+        report.errors.push_back(link_err);
         return report;
     }
-    if (!fs::is_regular_file(st)) {
+
+    std::error_code ec;
+    const fs::file_status st = fs::symlink_status(file_path, ec);
+    if (ec || !fs::is_regular_file(st)) {
         report.errors.push_back("project path must be a regular file");
         return report;
     }

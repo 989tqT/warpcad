@@ -19,9 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Headless C++20 Phase 0 core (`CMakeLists.txt`, `core/math/`, `core/units/`, `core/coordinates/`, `core/validation/`, `core/project/`, `physics/mass_properties/`, `schemas/project-v0.1.schema.json`).
 - Unit and analytical `CTest` suite (`tests/unit/test_math_units.cpp`, `tests/unit/test_project_validator.cpp`, `tests/analytical/test_mass_properties.cpp`).
-- Cross-platform C++ CI workflow ([.github/workflows/ci.yml](.github/workflows/ci.yml)) covering Windows MSVC, Linux GCC, and Linux Clang.
+- Cross-platform C++ CI workflow ([.github/workflows/ci.yml](.github/workflows/ci.yml)) covering Windows MSVC, Linux GCC, Linux Clang, and Linux ASan/UBSan.
 
 ### Changed
 
+- Hardened Phase 0 core per audit: fail-closed path & Windows reparse-point checks (`project_validator.cpp`), locale-independent `std::from_chars` + strict RFC 3629 UTF-8 validation (`json.cpp`), synchronized schema enum/type validation + iterative 3-color `parent_id` cycle detection, scale-normalized `Mat3` Jacobi solver with trace residual check, zero-mass consistency check, and expanded scale/fuzz/security tests.
 - Hardened [docs/PHYSICS-CONVENTIONS.md](docs/PHYSICS-CONVENTIONS.md) and [docs/SPEC-v0.1.md](docs/SPEC-v0.1.md): renamed `uniform_homogeneous` to `fixed_centroid_lumped`, clarified Phase 4 rotational variable-mass control-volume boundary, separated conservation telemetry per quantity, and noted Phase 1 fixed-central-body assumption.
 - Hardened [docs/SPEC-v0.1.md](docs/SPEC-v0.1.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), and [docs/ROADMAP.md](docs/ROADMAP.md) to eliminate SOI frame-switching ambiguity, tighten project-file security bounds, and align Phase 0 exit checks with Windows + Linux CI.

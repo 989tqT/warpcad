@@ -138,7 +138,39 @@ struct Mat3 {
         return true;
     }
 
-    bool is_symmetric(double tol = 1e-12) const {
+    double max_abs_entry() const {
+        double best = 0.0;
+        for (std::size_t i = 0; i < 3; ++i) {
+            for (std::size_t j = 0; j < 3; ++j) {
+                const double v = std::abs(m[i][j]);
+                if (v > best) {
+                    best = v;
+                }
+            }
+        }
+        return best;
+    }
+
+    double frobenius_norm() const {
+        const double scale = max_abs_entry();
+        if (scale == 0.0 || !std::isfinite(scale)) {
+            return scale;
+        }
+        double sum = 0.0;
+        for (std::size_t i = 0; i < 3; ++i) {
+            for (std::size_t j = 0; j < 3; ++j) {
+                const double s = m[i][j] / scale;
+                sum += s * s;
+            }
+        }
+        return scale * std::sqrt(sum);
+    }
+
+    bool is_symmetric(double abs_tol = 0.0, double rel_tol = 1e-10) const {
+        if (!is_finite()) {
+            return false;
+        }
+        const double tol = abs_tol + rel_tol * max_abs_entry();
         return std::abs(m[0][1] - m[1][0]) <= tol &&
                std::abs(m[0][2] - m[2][0]) <= tol &&
                std::abs(m[1][2] - m[2][1]) <= tol;
@@ -158,13 +190,24 @@ struct Mat3 {
         return r;
     }
 
-    // jacobi eigenvalue solver for symmetric 3x3 matrix, returns sorted ascending eigenvalues
-    std::array<double, 3> symmetric_eigenvalues(double sym_tol = 1e-10) const {
-        if (!is_finite() || !is_symmetric(sym_tol)) {
+    // scale-normalized jacobi eigenvalue solver for symmetric 3x3 matrix
+    std::array<double, 3> symmetric_eigenvalues(double sym_abs_tol = 0.0,
+                                                double sym_rel_tol = 1e-10) const {
+        if (!is_finite() || !is_symmetric(sym_abs_tol, sym_rel_tol)) {
             throw std::domain_error("matrix must be finite and symmetric");
         }
-        Mat3 a = *this;
-        // symmetrize tiny rounding asymmetry
+        const double scale = max_abs_entry();
+        if (scale == 0.0) {
+            return {0.0, 0.0, 0.0};
+        }
+
+        // normalize working copy to o(1) for numerical stability across scales
+        Mat3 a;
+        for (std::size_t i = 0; i < 3; ++i) {
+            for (std::size_t j = 0; j < 3; ++j) {
+                a.m[i][j] = m[i][j] / scale;
+            }
+        }
         a.m[1][0] = a.m[0][1] = 0.5 * (a.m[0][1] + a.m[1][0]);
         a.m[2][0] = a.m[0][2] = 0.5 * (a.m[0][2] + a.m[2][0]);
         a.m[2][1] = a.m[1][2] = 0.5 * (a.m[1][2] + a.m[2][1]);
@@ -206,7 +249,14 @@ struct Mat3 {
             a.m[r][q] = a.m[q][r] = s * arp + c * arq;
         }
 
-        std::array<double, 3> vals{a.m[0][0], a.m[1][1], a.m[2][2]};
+        // verify trace invariant on scaled matrix before rescaling
+        const double scaled_trace = trace() / scale;
+        const double eig_trace = a.m[0][0] + a.m[1][1] + a.m[2][2];
+        if (!std::isfinite(eig_trace) || std::abs(eig_trace - scaled_trace) > 1e-11) {
+            throw std::runtime_error("jacobi eigenvalue solver failed trace residual check");
+        }
+
+        std::array<double, 3> vals{a.m[0][0] * scale, a.m[1][1] * scale, a.m[2][2] * scale};
         // sort ascending with 3 compare-swaps
         if (vals[0] > vals[1]) std::swap(vals[0], vals[1]);
         if (vals[1] > vals[2]) std::swap(vals[1], vals[2]);

@@ -15,6 +15,7 @@ struct ProjectLimits {
     std::size_t max_components = 4096;
     std::size_t max_asset_bytes = 64ULL * 1024ULL * 1024ULL;
     double quat_tolerance = 1e-9;
+    bool allow_missing_assets = true;
 };
 
 struct ValidationReport {
@@ -25,18 +26,20 @@ struct ValidationReport {
     std::vector<std::string> errors{};
 };
 
-// validate relative asset path against traversal and symlink/reparse escapes
+// validate relative asset path against traversal, symlinks, and windows reparse points
+// note: this check does not prevent toctou; future asset loaders must open handle-relative no-follow
 bool validate_asset_path(const std::filesystem::path& project_root,
                          std::string_view asset_path,
                          std::size_t max_asset_bytes,
+                         bool allow_missing,
                          std::string& error_out);
 
-// validate project json text against warpcad v0.1 schema rules
+// validate project json text against warpcad v0.1 schema rules and parent graph acyclicity
 ValidationReport validate_project_json(std::string_view json_text,
                                        const std::filesystem::path& project_root = {},
                                        const ProjectLimits& limits = {});
 
-// validate project json file from disk with size limit and symlink rejection
+// validate project json file from disk with size limit and symlink/reparse rejection
 ValidationReport validate_project_file(const std::filesystem::path& file_path,
                                        const ProjectLimits& limits = {});
 

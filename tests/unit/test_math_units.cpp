@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 
 namespace {
 
@@ -70,6 +71,26 @@ void test_vec3_and_mat3() {
     const auto eig = m.symmetric_eigenvalues();
     expect_near(eig[0] + eig[1] + eig[2], m.trace(), 1e-12, "eigenvalue sum = trace");
     expect_near(eig[0] * eig[1] * eig[2], m.determinant(), 1e-12, "eigenvalue prod = det");
+
+    // scale-aware eigenvalue accuracy across 1e-12, 1, 1e12, and zero matrix
+    const double scales[] = {1e-12, 1.0, 1e12};
+    for (double s : scales) {
+        Mat3 ms = m * s;
+        expect_true(ms.is_symmetric(), "scaled matrix symmetric");
+        const auto es = ms.symmetric_eigenvalues();
+        expect_near(es[0] / s, eig[0], 1e-12, "scaled eig[0]");
+        expect_near(es[1] / s, eig[1], 1e-12, "scaled eig[1]");
+        expect_near(es[2] / s, eig[2], 1e-12, "scaled eig[2]");
+        expect_near((es[0] + es[1] + es[2] - ms.trace()) / s, 0.0, 1e-11, "scaled trace residual");
+    }
+    const auto ez = Mat3::zero().symmetric_eigenvalues();
+    expect_near(ez[0], 0.0, 0.0, "zero matrix eig[0]");
+    expect_near(ez[2], 0.0, 0.0, "zero matrix eig[2]");
+
+    // non-finite matrix must fail symmetry and eigenvalue checks
+    Mat3 mn = Mat3::identity();
+    mn(1, 1) = std::numeric_limits<double>::quiet_NaN();
+    expect_true(!mn.is_symmetric(), "nan matrix not symmetric");
 }
 
 void test_quaternions() {

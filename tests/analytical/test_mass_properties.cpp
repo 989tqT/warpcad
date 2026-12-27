@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 
 namespace {
 
@@ -118,6 +119,35 @@ void test_invalid_inertia_rejected() {
     // negative eigenvalue
     const phys::MassProperties bad_neg{10.0, {}, Mat3::diagonal(-1.0, 5.0, 5.0)};
     expect_true(!bad_neg.is_valid_inertia(), "reject negative principal inertia");
+
+    // zero-mass with nonzero inertia must be rejected
+    const phys::MassProperties bad_zero_mass{0.0, {}, Mat3::diagonal(1.0, 1.0, 1.0)};
+    expect_true(!bad_zero_mass.is_valid_inertia(), "reject zero mass with nonzero inertia");
+
+    // zero-mass with zero inertia is valid
+    const phys::MassProperties ok_zero_mass{0.0, {}, Mat3::zero()};
+    expect_true(ok_zero_mass.is_valid_inertia(), "accept zero mass with zero inertia");
+
+    // non-finite mass rejected
+    const phys::MassProperties bad_nan{std::numeric_limits<double>::quiet_NaN(), {}, Mat3::zero()};
+    expect_true(!bad_nan.is_valid_inertia(), "reject nan mass");
+
+    // scale invariance across 1e-12, 1, and 1e12
+    const double scales[] = {1e-12, 1.0, 1e12};
+    for (double s : scales) {
+        const auto b = phys::solid_box(12.0 * s, 2.0, 3.0, 4.0);
+        expect_true(b.is_valid_inertia(), "scaled box valid inertia");
+        expect_near(b.inertia_kg_m2(0, 0) / s, 25.0, 1e-12, "scaled box i_xx");
+        // tiny relative asymmetry within tolerance accepted; gross asymmetry rejected
+        Mat3 bad_s = b.inertia_kg_m2;
+        bad_s(0, 1) = 0.01 * s;
+        expect_true(!(phys::MassProperties{12.0 * s, {}, bad_s}).is_valid_inertia(),
+                    "scaled asymmetric inertia rejected");
+    }
+
+    // extreme aspect ratio slender rod (r=1e-3, l=100) remains valid
+    const auto rod = phys::solid_cylinder_z(10.0, 1e-3, 100.0);
+    expect_true(rod.is_valid_inertia(), "slender rod valid inertia");
 }
 
 } // namespace

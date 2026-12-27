@@ -1,8 +1,8 @@
 #include "core/validation/json.hpp"
 
+#include <charconv>
 #include <cmath>
 #include <cstdint>
-#include <cstdlib>
 #include <stdexcept>
 
 namespace warpcad::validation {
@@ -121,6 +121,61 @@ private:
         }
     }
 
+    unsigned char next_cont_byte() {
+        if (pos_ >= input_.size()) {
+            throw std::runtime_error("truncated utf-8 sequence in json string");
+        }
+        const unsigned char b = static_cast<unsigned char>(input_[pos_++]);
+        if ((b & 0xC0u) != 0x80u) {
+            throw std::runtime_error("invalid utf-8 continuation byte in json string");
+        }
+        return b;
+    }
+
+    void read_and_validate_utf8(std::string& out, unsigned char b0) {
+        if (b0 < 0x80u) {
+            out.push_back(static_cast<char>(b0));
+            return;
+        }
+        if (b0 >= 0xC2u && b0 <= 0xDFu) {
+            const unsigned char b1 = next_cont_byte();
+            out.push_back(static_cast<char>(b0));
+            out.push_back(static_cast<char>(b1));
+            return;
+        }
+        if (b0 >= 0xE0u && b0 <= 0xEFu) {
+            const unsigned char b1 = next_cont_byte();
+            const unsigned char b2 = next_cont_byte();
+            if (b0 == 0xE0u && b1 < 0xA0u) {
+                throw std::runtime_error("overlong 3-byte utf-8 sequence");
+            }
+            if (b0 == 0xEDu && b1 >= 0xA0u) {
+                throw std::runtime_error("utf-8 encoded surrogate code point");
+            }
+            out.push_back(static_cast<char>(b0));
+            out.push_back(static_cast<char>(b1));
+            out.push_back(static_cast<char>(b2));
+            return;
+        }
+        if (b0 >= 0xF0u && b0 <= 0xF4u) {
+            const unsigned char b1 = next_cont_byte();
+            const unsigned char b2 = next_cont_byte();
+            const unsigned char b3 = next_cont_byte();
+            if (b0 == 0xF0u && b1 < 0x90u) {
+                throw std::runtime_error("overlong 4-byte utf-8 sequence");
+            }
+            if (b0 == 0xF4u && b1 > 0x8Fu) {
+                throw std::runtime_error("utf-8 code point exceeds U+10FFFF");
+            }
+            out.push_back(static_cast<char>(b0));
+            out.push_back(static_cast<char>(b1));
+            out.push_back(static_cast<char>(b2));
+            out.push_back(static_cast<char>(b3));
+            return;
+        }
+        throw std::runtime_error("invalid utf-8 lead byte in json string");
+    }
+
     std::string parse_string() {
         if (peek() != '"') {
             throw std::runtime_error("expected opening quote");
@@ -172,7 +227,7 @@ private:
                         throw std::runtime_error("invalid escape character");
                 }
             } else {
-                out.push_back(static_cast<char>(uc));
+                read_and_validate_utf8(out, uc);
             }
             if (out.size() > limits_.max_string_bytes) {
                 throw std::runtime_error("json string exceeds max_string_bytes limit");
@@ -220,10 +275,12 @@ private:
             }
         }
 
-        const std::string token(input_.substr(start, pos_ - start));
-        char* end = nullptr;
-        const double val = std::strtod(token.c_str(), &end);
-        if (end != token.c_str() + token.size() || !std::isfinite(val)) {
+        // locale-independent ieee-754 parse via std::from_chars
+        const char* first = input_.data() + start;
+        const char* last = input_.data() + pos_;
+        double val = 0.0;
+        const auto res = std::from_chars(first, last, val, std::chars_format::general);
+        if (res.ec != std::errc{} || res.ptr != last || !std::isfinite(val)) {
             throw std::runtime_error("non-finite or out-of-range json number");
         }
         return val;

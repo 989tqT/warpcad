@@ -17,16 +17,20 @@ jobs:
         include:
           - name: windows-msvc
             os: windows-latest
-            compiler: msvc
+            build_type: Release
             configure_flags: ""
           - name: linux-gcc
             os: ubuntu-latest
-            compiler: gcc
+            build_type: Release
             configure_flags: "-DCMAKE_CXX_COMPILER=g++"
           - name: linux-clang
             os: ubuntu-latest
-            compiler: clang
+            build_type: Release
             configure_flags: "-DCMAKE_CXX_COMPILER=clang++"
+          - name: linux-sanitizers
+            os: ubuntu-latest
+            build_type: Debug
+            configure_flags: "-DCMAKE_CXX_COMPILER=clang++ -DCMAKE_CXX_FLAGS='-fsanitize=address,undefined -fno-omit-frame-pointer'"
 
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
@@ -36,10 +40,13 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Configure CMake
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release ${{ matrix.configure_flags }}
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} ${{ matrix.configure_flags }}
 
       - name: Build
-        run: cmake --build build --config Release --parallel
+        run: cmake --build build --config ${{ matrix.build_type }} --parallel
 
       - name: Test
-        run: ctest --test-dir build -C Release --output-on-failure
+        env:
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+          ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
+        run: ctest --test-dir build -C ${{ matrix.build_type }} --output-on-failure
