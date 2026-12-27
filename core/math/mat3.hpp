@@ -212,6 +212,7 @@ struct Mat3 {
         a.m[2][0] = a.m[0][2] = 0.5 * (a.m[0][2] + a.m[2][0]);
         a.m[2][1] = a.m[1][2] = 0.5 * (a.m[1][2] + a.m[2][1]);
 
+        bool converged = false;
         constexpr int kMaxIter = 64;
         for (int iter = 0; iter < kMaxIter; ++iter) {
             std::size_t p = 0;
@@ -228,6 +229,7 @@ struct Mat3 {
                 max_off = std::abs(a.m[1][2]);
             }
             if (max_off <= 1e-15) {
+                converged = true;
                 break;
             }
             const double app = a.m[p][p];
@@ -249,6 +251,10 @@ struct Mat3 {
             a.m[r][q] = a.m[q][r] = s * arp + c * arq;
         }
 
+        if (!converged) {
+            throw std::runtime_error("jacobi eigenvalue solver failed to converge");
+        }
+
         // verify trace invariant on scaled matrix before rescaling
         const double scaled_trace = trace() / scale;
         const double eig_trace = a.m[0][0] + a.m[1][1] + a.m[2][2];
@@ -257,6 +263,9 @@ struct Mat3 {
         }
 
         std::array<double, 3> vals{a.m[0][0] * scale, a.m[1][1] * scale, a.m[2][2] * scale};
+        if (!std::isfinite(vals[0]) || !std::isfinite(vals[1]) || !std::isfinite(vals[2])) {
+            throw std::overflow_error("jacobi eigenvalue solver produced non-finite result");
+        }
         // sort ascending with 3 compare-swaps
         if (vals[0] > vals[1]) std::swap(vals[0], vals[1]);
         if (vals[1] > vals[2]) std::swap(vals[1], vals[2]);

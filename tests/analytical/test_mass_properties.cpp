@@ -148,6 +148,33 @@ void test_invalid_inertia_rejected() {
     // extreme aspect ratio slender rod (r=1e-3, l=100) remains valid
     const auto rod = phys::solid_cylinder_z(10.0, 1e-3, 100.0);
     expect_true(rod.is_valid_inertia(), "slender rod valid inertia");
+
+    // aggregate total mass overflow must throw
+    bool threw_overflow = false;
+    try {
+        const double huge = 1e308;
+        const phys::MassProperties m1{huge, {}, Mat3::zero()};
+        const phys::MassProperties m2{huge, {}, Mat3::zero()};
+        (void)phys::combine_mass_properties({
+            {m1, {0.0, 0.0, 0.0}, Quat::identity()},
+            {m2, {1.0, 0.0, 0.0}, Quat::identity()},
+        });
+    } catch (const std::overflow_error&) {
+        threw_overflow = true;
+    }
+    expect_true(threw_overflow, "combine_mass_properties rejects total mass overflow");
+
+    // weighted position overflow must throw even when total mass is finite
+    bool threw_pos_overflow = false;
+    try {
+        const phys::MassProperties m1{1e200, {}, Mat3::zero()};
+        (void)phys::combine_mass_properties({
+            {m1, {1e200, 0.0, 0.0}, Quat::identity()},
+        });
+    } catch (const std::overflow_error&) {
+        threw_pos_overflow = true;
+    }
+    expect_true(threw_pos_overflow, "combine_mass_properties rejects weighted pos overflow");
 }
 
 } // namespace

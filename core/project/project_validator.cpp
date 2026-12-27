@@ -198,8 +198,8 @@ bool validate_asset_path(const fs::path& project_root,
         error_out = "asset_path contains null byte";
         return false;
     }
-    if (asset_path.size() >= 2 && asset_path[1] == ':') {
-        error_out = "asset_path must not contain drive letter";
+    if (asset_path.find(':') != std::string_view::npos) {
+        error_out = "asset_path must not contain ':' (drive prefix or alternate data stream)";
         return false;
     }
     if (asset_path.front() == '/' || asset_path.front() == '\\') {
@@ -439,6 +439,10 @@ ValidationReport validate_project_json(std::string_view json_text,
                 report.errors.push_back(prefix + "invalid dry_mass_kg");
             } else {
                 total_dry_mass += dm->as_number();
+                if (!std::isfinite(total_dry_mass)) {
+                    report.errors.push_back(prefix + "total dry mass overflow");
+                    return report;
+                }
             }
             if (pm && (!pm->is_number() || pm->as_number() < 0.0)) {
                 report.errors.push_back(prefix + "invalid propellant_mass_kg");
@@ -476,8 +480,8 @@ ValidationReport validate_project_json(std::string_view json_text,
     }
     check_parent_cycles(ids, resolved_parent_of, report.errors);
 
-    if (total_dry_mass <= 0.0) {
-        report.errors.push_back("total spacecraft dry mass must be greater than zero");
+    if (!std::isfinite(total_dry_mass) || total_dry_mass <= 0.0) {
+        report.errors.push_back("total spacecraft dry mass must be finite and greater than zero");
     }
 
     report.component_count = comps->as_array().size();

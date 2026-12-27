@@ -26,8 +26,12 @@ struct ValidationReport {
     std::vector<std::string> errors{};
 };
 
-// validate relative asset path against traversal, symlinks, and windows reparse points
-// note: this check does not prevent toctou; future asset loaders must open handle-relative no-follow
+// validate relative asset path against traversal, windows alternate data streams,
+// symlinks, and windows reparse points.
+// contract:
+// - when project_root is empty, only lexical validation runs (no filesystem/symlink inspection).
+// - untrusted imports must pass a real project_root and should set allow_missing_assets = false.
+// - this check does not prevent toctou; asset loaders must open files handle-relative no-follow.
 bool validate_asset_path(const std::filesystem::path& project_root,
                          std::string_view asset_path,
                          std::size_t max_asset_bytes,

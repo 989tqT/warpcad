@@ -187,6 +187,21 @@ void test_schema_and_cycle_checks() {
       ]
     })";
     expect_true(!validate_project_json(tri_cycle).ok, "reject 3-node parent cycle");
+
+    // aggregate total dry mass overflow from two finite components
+    const std::string mass_overflow = R"({
+      "schema_version": "0.1.0",
+      "project": { "id": "p", "name": "n", "reference_frame": "F_I" },
+      "components": [
+        { "id": "A", "category": "structure",
+          "transform": { "position_m": [0,0,0], "orientation_quat_wxyz": [1,0,0,0] },
+          "mass_properties": { "dry_mass_kg": 1e308, "inertia_tensor_kg_m2": [[0,0,0],[0,0,0],[0,0,0]] } },
+        { "id": "B", "category": "structure",
+          "transform": { "position_m": [0,0,0], "orientation_quat_wxyz": [1,0,0,0] },
+          "mass_properties": { "dry_mass_kg": 1e308, "inertia_tensor_kg_m2": [[0,0,0],[0,0,0],[0,0,0]] } }
+      ]
+    })";
+    expect_true(!validate_project_json(mass_overflow).ok, "reject aggregate dry mass overflow");
 }
 
 void test_json_utf8_numbers_and_fuzz() {
@@ -210,7 +225,7 @@ void test_json_utf8_numbers_and_fuzz() {
     expect_true(!parse_json("\"\x80\"").ok, "reject lone continuation byte");
     expect_true(!parse_json("\"\xC2\"").ok, "reject truncated utf-8");
 
-    // deterministic bounded fuzz/mutation stress test (must never crash or hang)
+    // deterministic parser mutation stress test (not coverage-guided fuzzing)
     std::uint32_t state = 0x5EED1234u;
     auto next_u32 = [&]() {
         state ^= state << 13;
@@ -232,7 +247,7 @@ void test_json_utf8_numbers_and_fuzz() {
         }
         (void)parse_json(sample, flim);
     }
-    expect_true(true, "fuzz loop completed without crash");
+    expect_true(true, "deterministic mutation stress test completed");
 }
 
 void test_limits_and_paths() {
@@ -252,6 +267,7 @@ void test_limits_and_paths() {
     expect_true(!validate_asset_path({}, "assets/../../etc/passwd", 1024, true, err), "reject nested traversal");
     expect_true(!validate_asset_path({}, "/abs/path.step", 1024, true, err), "reject unix absolute path");
     expect_true(!validate_asset_path({}, "C:/windows/system32/cmd.exe", 1024, true, err), "reject drive letter path");
+    expect_true(!validate_asset_path({}, "assets/hull.step:hidden_stream", 1024, true, err), "reject windows ads path");
     expect_true(validate_asset_path({}, "assets/hull_v1.step", 1024, true, err), "accept relative asset path");
 
     // on-disk asset validation: allow_missing policy and directory rejection
@@ -286,6 +302,39 @@ void test_limits_and_paths() {
     plim.json.max_bytes = 16;
     expect_true(!validate_project_file(proj_file, plim).ok, "reject oversize project file on disk");
     expect_true(validate_project_file(proj_file).ok, "accept valid project file on disk");
+
+    // real junction (windows) or directory symlink (posix) traversal test
+    const fs::path outside = fs::temp_directory_path() / "warpcad_validator_outside_dir";
+    fs::remove_all(outside, ec);
+    fs::create_directories(outside, ec);
+    {
+        std::ofstream out(outside / "secret.step", std::ios::binary);
+        out << "SECRET";
+    }
+    const fs::path link_path = root / "assets" / "link";
+#ifdef _WIN32
+    const std::string cmd = "cmd /c mklink /J \"" + link_path.string() + "\" \"" + outside.string() + "\" >nul 2>&1";
+    const int rc = std::system(cmd.c_str());
+    if (rc == 0) {
+        expect_true(!validate_asset_path(root, "assets/link/secret.step", 1024, true, err),
+                    "reject windows ntfs junction escape");
+        fs::remove(link_path, ec);
+    } else {
+        std::cerr << "FAIL [could not create windows junction for test, rc=" << rc << "]\n";
+        ++g_failures;
+    }
+#else
+    fs::create_directory_symlink(outside, link_path, ec);
+    if (!ec) {
+        expect_true(!validate_asset_path(root, "assets/link/secret.step", 1024, true, err),
+                    "reject posix directory symlink escape");
+        fs::remove(link_path, ec);
+    } else {
+        std::cerr << "FAIL [could not create posix symlink for test: " << ec.message() << "]\n";
+        ++g_failures;
+    }
+#endif
+    fs::remove_all(outside, ec);
     fs::remove_all(root, ec);
 }
 

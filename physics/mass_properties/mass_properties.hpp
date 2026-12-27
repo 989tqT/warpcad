@@ -135,7 +135,13 @@ inline MassProperties combine_mass_properties(const std::vector<PlacedComponentM
         const math::Vec3 com_in_s =
             c.position_in_s + c.orientation_s_from_local.rotate(c.local.com_m);
         total_mass += c.local.mass_kg;
+        if (!std::isfinite(total_mass)) {
+            throw std::overflow_error("assembly total mass overflow");
+        }
         weighted_pos += com_in_s * c.local.mass_kg;
+        if (!com_in_s.is_finite() || !weighted_pos.is_finite()) {
+            throw std::overflow_error("assembly weighted position overflow");
+        }
     }
 
     if (total_mass <= 0.0) {
@@ -143,6 +149,9 @@ inline MassProperties combine_mass_properties(const std::vector<PlacedComponentM
     }
 
     const math::Vec3 com_total = weighted_pos / total_mass;
+    if (!com_total.is_finite()) {
+        throw std::overflow_error("assembly center of mass is non-finite");
+    }
     math::Mat3 i_total = math::Mat3::zero();
     const math::Mat3 eye = math::Mat3::identity();
 
@@ -157,6 +166,9 @@ inline MassProperties combine_mass_properties(const std::vector<PlacedComponentM
         const math::Vec3 d = com_in_s - com_total;
         const math::Mat3 shift = (eye * d.norm_sq() - math::Mat3::outer(d, d)) * c.local.mass_kg;
         i_total = i_total + i_rot + shift;
+        if (!i_rot.is_finite() || !shift.is_finite() || !i_total.is_finite()) {
+            throw std::overflow_error("assembly inertia tensor overflow");
+        }
     }
 
     return {total_mass, com_total, i_total};
