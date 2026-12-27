@@ -42,6 +42,7 @@ jobs:
               ".gitattributes",
               ".gitignore",
               "docs/SPEC-v0.1.md",
+              "docs/PHYSICS-CONVENTIONS.md",
               "docs/ARCHITECTURE.md",
               "docs/ROADMAP.md",
               "docs/GIT_WORKFLOW.md",

@@ -34,8 +34,8 @@ Strict dependency rule:
 
 Spacecraft dimensions (`~1–50 m`) and solar-system distances (`~1.5e11 m`) span 10+ orders of magnitude.
 
-- Physics state lives in `float64` SI meters inside an explicit parent frame (`ECI_J2000`, `MCI`, `Heliocentric`).
-- Every celestial body defines a local sphere-of-influence / reference frame to keep coordinates numerically tight.
+- Physics state lives in `float64` SI meters inside one explicit global inertial or solar-system barycentric integration frame (`F_I`).
+- Local body-centric frames (`F_L`) are for analysis, orbital element display, and render origin rebasing only. Crossing a Sphere of Influence (SOI) boundary must **never** discontinuously switch the integration frame or rewrite physical state.
 - The renderer computes `p_render = float32((p_sim - p_camera_sim) * view_scale)`. Camera-relative origin prevents jitter near distant bodies.
 - Display scaling of celestial body or spacecraft markers never modifies physical collision radii, gravity distances, or telemetry values.
 

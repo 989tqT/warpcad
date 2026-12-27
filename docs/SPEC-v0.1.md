@@ -44,6 +44,7 @@ Design (assembly, geometry, materials)
 
 1. **SI units internally.** All state vectors, constants, mass properties, and solver equations operate strictly in SI (`m`, `kg`, `s`, `N`, `N·m`, `kg·m²`, `K`, `W`, `rad`). Display unit conversions happen only at the UI boundary.
 2. **Single direction of truth.** CAD defines geometry and material properties. Physics integrates state. Visualization reads immutable snapshots and never writes back to physical state or coordinates.
+   - **Normative physics contract.** Mathematical conventions (variable-mass rocket equation, quaternion order/direction, structural vs CoM frame, tank mass distribution, ephemeris time scales, and energy telemetry tagging) are locked in [PHYSICS-CONVENTIONS.md](PHYSICS-CONVENTIONS.md).
 3. **Double precision physics.** All simulation positions, velocities, quaternions, masses, and inertia tensors use IEEE-754 `double` (`float64`). Single-precision floats (`float32`) are allowed only inside GPU vertex buffers relative to a local camera-centered origin.
 4. **No unmodeled telemetry.** Unimplemented subsystems must report `N/A` or `Not modeled`; synthetic placeholder readings are forbidden.
 5. **Deterministic reproducibility.** Running the same versioned project file, initial conditions, seed (if any), and solver settings must reproduce the same state history within floating-point tolerances.
@@ -73,10 +74,10 @@ Explicit non-goals for v0.1–v0.4:
 
 - **Project Manager**: create, open, save, validate, and migrate versioned project documents (`schema_version`).
 - **Unit System**: SI internal representation with typed quantities (`Length`, `Velocity`, `Mass`, `Force`, `Torque`, `Angle`, `Temperature`) and boundary-only display formatting (`m`/`km`/`AU`, `deg`/`rad`, `N`/`kN`).
-- **Coordinate Frames**: explicit transform registry supporting:
-  - Inertial frame (e.g., J2000/ICRF-aligned ECI or heliocentric ecliptic).
-  - Body-fixed frame centered at instantaneous spacecraft CoM (or structural reference origin with explicit offset to CoM).
-  - Local body-centric frames (Earth-centered, Moon-centered, Mars-centered, Jupiter-centered) to preserve floating-point precision.
+- **Coordinate Frames**: explicit right-handed frame registry (see [PHYSICS-CONVENTIONS.md](PHYSICS-CONVENTIONS.md)):
+  - Global inertial / barycentric frame (`F_I`, e.g., ICRF/J2000-aligned) — **sole numerical integration frame**.
+  - Structural body frame (`F_S`) fixed to CAD datum, separated explicitly from instantaneous CoM frame (`F_CM`).
+  - Local body-centric analysis/render frames (`F_L`) for telemetry readability and camera-relative rendering. SOI boundaries never trigger automatic integration-frame switches.
 - **Event Bus**: typed publish/subscribe notifications decoupling CAD edits, simulation ticks, selection changes, and telemetry updates.
 
 ### 5.2 Spacecraft CAD (`cad`)
@@ -105,7 +106,11 @@ $$\mathbf{I}_{\mathrm{total}} = \sum_{i} \left( \mathbf{R}_i \mathbf{I}_i \mathb
 
 #### Translational Dynamics (3-DOF)
 
-$$\sum \vec F = \frac{d(m \vec v)}{dt} \quad \text{(with variable mass tracked via propellant outflow)}$$
+Control-volume thrust-as-effective-force convention (no double-counting exhaust momentum flux; see [PHYSICS-CONVENTIONS.md](PHYSICS-CONVENTIONS.md)):
+
+$$m(t)\frac{d\vec v}{dt} = \vec F_{\mathrm{gravity}} + \vec F_{\mathrm{thrust}} + \vec F_{\mathrm{drag}} + \vec F_{\mathrm{SRP}} + \vec F_{\mathrm{external}}$$
+
+$$\dot m_{\mathrm{propellant}} = -\sum_k \frac{\|\vec F_{\mathrm{thrust}, k}\|}{I_{\mathrm{sp}, k} g_0}$$
 
 Tracked quantities: position $\vec r$ (`m`), velocity $\vec v$ (`m/s`), acceleration $\vec a$ (`m/s²`), net and per-source force vectors (`N`), mass (`kg`), local gravitational acceleration (`m/s²`), linear momentum $\vec p$ (`kg·m/s`).
 
@@ -113,7 +118,7 @@ Tracked quantities: position $\vec r$ (`m`), velocity $\vec v$ (`m/s`), accelera
 
 $$\mathbf{I}\dot{\vec\omega} + \vec\omega \times (\mathbf{I}\vec\omega) + \dot{\mathbf{I}}\vec\omega = \sum \vec\tau$$
 
-Attitude representation uses unit quaternions (no gimbal lock in integration); Euler angles (pitch, yaw, roll) are computed strictly for UI display.
+Attitude representation uses scalar-first unit Hamilton quaternions `q_BI = [w, x, y, z]` mapping body-frame vectors to inertial-frame vectors (full rules in [PHYSICS-CONVENTIONS.md](PHYSICS-CONVENTIONS.md)); Euler angles (pitch, yaw, roll) are computed strictly for UI display.
 Tracked quantities: attitude quaternion, angular velocity $\vec\omega$ (`rad/s`), angular acceleration $\dot{\vec\omega}$ (`rad/s²`), net and per-source torque $\vec\tau$ (`N·m`), angular momentum $\vec L$ (`kg·m²/s`), reaction wheel momentum, and thruster lever-arm torque $\vec\tau_k = (\vec r_k - \vec r_{\mathrm{cm}}) \times \vec F_k$.
 
 #### Propulsion
@@ -125,7 +130,7 @@ Per-engine parameters:
 - Fuel type, linked tank ID(s), chamber pressure (`Pa`, display/model parameter when modeled).
 
 Requirements:
-- Propellant drains linked tanks; tank fill updates total mass, CoM, and inertia tensor.
+- Propellant drains linked tanks; tank fill updates total mass, CoM, and inertia tensor according to the tank's declared distribution model (`uniform_homogeneous` default or `axial_settled`; fluid sloshing is out of scope for Level 1–2; see [PHYSICS-CONVENTIONS.md](PHYSICS-CONVENTIONS.md)).
 - Engine flameout occurs cleanly when linked propellant reaches `0.0 kg`.
 - Asymmetric thrust or off-axis CoM produces physical torque automatically.
 
@@ -158,7 +163,7 @@ Initial celestial body presets: `Sun`, `Earth`, `Moon`, `Mars`, `Jupiter`, plus 
 Per-body data: `id`, `name`, `mass [kg]`, `equatorial_radius [m]`, `mu [m³/s²]`, `position [m]`, `velocity [m/s]`, `rotation_rate [rad/s]`, `axial_tilt [rad]`, optional `orbital_elements`, optional `atmosphere_model`, `surface_properties`, `reference_frame`.
 
 Two environment modes:
-- **Realistic Mode**: epoch-based ephemeris positions/velocities (e.g., SPICE/analytical ephemeris evaluated in Phase 3).
+- **Realistic Mode**: epoch-based ephemeris positions/velocities carrying explicit `source`, `version`, `epoch`, `time_scale` (`UTC`/`TAI`/`TT`/`TDB`), `reference_frame`, and `units` metadata (see [PHYSICS-CONVENTIONS.md](PHYSICS-CONVENTIONS.md)).
 - **Custom Mode**: user-defined mass, radius, position, velocity, and atmosphere parameters. Visual appearance never overrides physical parameters.
 
 ### 5.5 Simulation Engine (`simulation`)
@@ -274,11 +279,13 @@ UI layer communicates with `simulation` and `cad` strictly through abstract inte
 }
 ```
 
-Validation rules:
-- Quaternions must be normalized within `1e-9` on load (or rejected).
+Validation and file-safety rules:
+- Formal versioned JSON Schema with explicit migration path between `schema_version` revisions.
+- Quaternions use scalar-first `[w, x, y, z]` order and must satisfy `| ||q|| - 1.0 | <= 1e-9` on load (or rejected).
 - Mass values must be `>= 0`; total spacecraft dry mass must be `> 0` before simulation starts.
 - Inertia tensors must be symmetric positive semi-definite (triangle inequality on principal moments).
-- `asset_path` must be relative to project root and rejected if escaping project directory.
+- `asset_path` must be relative to project root, normalized, rejected on traversal, **and rejected on symlink/reparse-point escapes**.
+- Enforce hard parser bounds on project file byte size, JSON nesting depth, total component/array count, and imported geometry asset size.
 
 ---
 
@@ -287,24 +294,27 @@ Validation rules:
 No physics milestone passes on visual inspection alone. Mandatory automated checks:
 
 1. **Inertial coast (zero force, zero gravity)**: constant velocity $\vec v(t) = \vec v_0$ and constant position drift $\vec r(t) = \vec r_0 + \vec v_0 t$ to solver tolerance.
-2. **Kepler two-body orbit**: circular and eccentric orbits match analytical period $T = 2\pi\sqrt{a^3/\mu}$, specific energy $\varepsilon = v^2/2 - \mu/r$, and angular momentum magnitude $\|\vec h\| = \|\vec r \times \vec v\|$.
+2. **Kepler two-body orbit**: circular and eccentric orbits match analytical **state vectors** $[\vec r(t), \vec v(t)]$ (via Kepler's equation, not period alone), orbital period $T = 2\pi\sqrt{a^3/\mu}$, specific energy $\varepsilon = v^2/2 - \mu/r$, and angular momentum $\|\vec h\| = \|\vec r \times \vec v\|$.
 3. **Engine cutoff**: setting throttle to `0.0` produces zero thrust immediately; spacecraft does not artificially decelerate in vacuum.
 4. **Tsiolkovsky delta-v**: constant-thrust vacuum burn without gravity matches $\Delta v = I_{\mathrm{sp}} g_0 \ln(m_0 / m_f)$ and propellant consumption $m_0 - m_f = \dot m \Delta t$.
 5. **Mass-property shift**: moving a component by $\vec d$ shifts global CoM and updates inertia strictly per parallel-axis theorem (cross-checked against analytical cylinder/box/sphere formulas and NASA NTRS 20150001264 methodology).
 6. **Off-axis thrust torque**: firing a thruster displaced from CoM produces angular acceleration matching $\mathbf{I}\dot{\vec\omega} = (\vec r_t - \vec r_{\mathrm{cm}}) \times \vec F_t$.
 7. **Numerical convergence**: halving step size or tightening tolerance reduces global error at the expected integrator order (`O(dt^4)` for RK4).
-8. **Determinism**: two identical runs produce bit-identical or tolerance-bounded identical telemetry CSV outputs.
+8. **Quaternion conventions**: Hamilton product, `q_BI` vector rotation, matrix equivalence, inverse, and kinematics $\dot q = \frac{1}{2} q \otimes [0, \vec\omega_B]$ verified against closed-form axis-angle rotations.
+9. **Determinism**: two identical runs produce bit-identical or tolerance-bounded identical telemetry CSV outputs.
+10. **Energy conservation tagging**: telemetry tags energy/momentum as `conserved_check` only under conservative force sets and `diagnostic_only` during thrust/drag/SRP/external pulses.
 
 ---
 
-## 8. Open Decisions Requiring Confirmation
+## 8. Implementation Decisions (Baseline vs Open)
 
-Before starting Phase 0 implementation code, confirm:
-
-1. **Project license**: MIT, Apache-2.0, GPL-3.0, or private/proprietary (note OCCT dynamic-linking LGPL 2.1 obligations and Qt licensing in [ARCHITECTURE.md](ARCHITECTURE.md)).
-2. **Primary desktop stack**: C++ / Qt Widgets + Open CASCADE (target workstation profile) vs. hybrid prototype (Python physics + Qt/PySide or web UI) for faster Phase 0–1 validation.
-3. **Physics backend**: custom minimal double-precision C++ solver for Level 1 vs. early Basilisk integration for Level 2+.
-4. **Target OS priority**: Windows 10/11 primary first, or simultaneous Linux/macOS CI builds.
+| Item | Recommended Baseline | Status |
+| --- | --- | --- |
+| Core language | C++20 (`CMake` + `CTest`) | Recommended |
+| Phase 0–1 physics | Custom minimal `float64` headless kernel | Recommended |
+| UI & CAD timing | Headless first; Qt Widgets & OCCT deferred past Phase 1 | Recommended |
+| Primary OS / CI | Windows-first dev; Windows + Linux CI builds | Recommended |
+| Project license | Apache-2.0 (if OSS) or proprietary/source-available | **Open (user decision)** |
 
 ---
 

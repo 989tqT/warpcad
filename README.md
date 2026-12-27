@@ -6,7 +6,8 @@ Status: specification and architecture stage (`v0.1`). No runnable binary or bui
 
 ## Documentation
 
-- [docs/SPEC-v0.1.md](docs/SPEC-v0.1.md) — Product & Technical Specification v0.1 (scope, subsystems, physics requirements, component data model, UI layout, verification matrix, open decisions).
+- [docs/SPEC-v0.1.md](docs/SPEC-v0.1.md) — Product & Technical Specification v0.1 (scope, subsystems, physics requirements, component data model, UI layout, verification matrix, decisions).
+- [docs/PHYSICS-CONVENTIONS.md](docs/PHYSICS-CONVENTIONS.md) — Normative math, frame, quaternion, variable-mass rocket, propellant distribution, ephemeris time-scale, and energy-tagging rules.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Module boundaries, coordinate/render separation, and candidate dependency evaluation (Open CASCADE, Basilisk, NASA GMAT, Orekit).
 - [docs/ROADMAP.md](docs/ROADMAP.md) — Phased implementation plan (Phase 0 through Phase 5) with concrete exit checks.
 - [docs/GIT_WORKFLOW.md](docs/GIT_WORKFLOW.md) — Local git, SSH-signed commits, SemVer tags, and GitHub release commands.
@@ -25,6 +26,7 @@ warpcad/
 ├── docs/
 │   ├── ARCHITECTURE.md
 │   ├── GIT_WORKFLOW.md
+│   ├── PHYSICS-CONVENTIONS.md
 │   ├── ROADMAP.md
 │   └── SPEC-v0.1.md
 ├── .editorconfig

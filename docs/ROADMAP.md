@@ -5,13 +5,16 @@ Each phase ends with verifiable exit criteria. No phase starts until the precedi
 ## Phase 0 — Technical Foundation
 
 Deliverables:
-- Confirmed project license, desktop stack, and physics backend choice (see [SPEC-v0.1.md](SPEC-v0.1.md) Section 8).
-- `core` module: SI unit types, quaternion math, coordinate frame registry, versioned project JSON schema + validator.
-- Build system (`CMake`) and automated test runner wired into GitHub Actions.
+- Confirmed project license (optional for private solo work, required before external distribution/contributions) and locked Phase 0 stack (`C++20`, `CMake` + `CTest`, custom headless `float64` core).
+- Normative [PHYSICS-CONVENTIONS.md](PHYSICS-CONVENTIONS.md) ratified.
+- `core` module: SI unit types, scalar-first quaternion math (`q_BI`), coordinate frames (`F_I`, `F_S`, `F_CM`, `F_L`), versioned project JSON Schema + hardened validator.
+- Build system (`CMake`) and automated tests wired into GitHub Actions across **Windows (MSVC) + Linux (GCC/Clang)**. (Local workstation currently provides MinGW `g++ 15.2.0` and `clang++ 20.1.0`; MSVC is verified in CI unless VS Build Tools is installed locally.)
 
 Exit checks:
-- Invalid project files (missing fields, unnormalized quaternions, negative mass, path traversal) fail validation deterministically.
-- Frame round-trip transforms match identity within `1e-12`.
+- Core compiles and passes `ctest` with zero dependencies on Qt, OCCT, or Basilisk.
+- CI builds and passes tests on both Windows and Linux.
+- Invalid project files (missing fields, unnormalized quaternions, negative mass, path/symlink traversal, oversize/deep JSON) fail validation deterministically.
+- Frame and quaternion round-trip/kinematic tests match analytical values within `1e-12`.
 
 ## Phase 1 — Core Space Simulation (Level 1)
 
