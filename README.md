@@ -37,6 +37,8 @@ warpcad/
 │   └── workflows/
 │       ├── ci.yml             # windows msvc + linux gcc/clang build and ctest
 │       └── docs-check.yml     # required files, yaml syntax, markdown links
+├── cad/
+│   └── assembly/              # hierarchical nodes, tank fill models, thruster mounts
 ├── core/
 │   ├── coordinates/frames.hpp
 │   ├── math/                  # vec3, mat3, quat, rigid transforms

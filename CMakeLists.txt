@@ -51,4 +51,8 @@ if(BUILD_TESTING)
     add_executable(test_integrator_convergence tests/numerical/test_integrator_convergence.cpp)
     target_link_libraries(test_integrator_convergence PRIVATE warpcad_core)
     add_test(NAME numerical_integrator_convergence COMMAND test_integrator_convergence)
+
+    add_executable(test_assembly_mass_shift tests/analytical/test_assembly_mass_shift.cpp)
+    target_link_libraries(test_assembly_mass_shift PRIVATE warpcad_core)
+    add_test(NAME analytical_assembly_mass_shift COMMAND test_assembly_mass_shift)
 endif()
