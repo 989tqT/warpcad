@@ -105,6 +105,40 @@ void test_leap_second_history_and_continuity() {
     expect_throws([&] { (void)tm::make_utc(1971, 12, 31, 0, 0, 0.0); }, "reject pre-1972 utc");
     expect_throws([&] { (void)tm::make_utc(2027, 6, 29, 0, 0, 0.0); }, "reject past c72 validity");
     expect_throws([&] { (void)tm::make_utc(2026, 2, 29, 0, 0, 0.0); }, "reject invalid non-leap feb 29");
+    // verify all 27 historical iers leap-second transitions (1972-07-01 .. 2017-01-01)
+    for (std::size_t i = 1; i < tm::kIersLeapSeconds.size(); ++i) {
+        const auto& prev = tm::kIersLeapSeconds[i - 1];
+        const auto& cur = tm::kIersLeapSeconds[i];
+        expect_true(tm::tai_minus_utc_for_day(cur.effective_day_index - 1) == prev.tai_minus_utc_s,
+                    "previous day offset matches");
+        expect_true(tm::tai_minus_utc_for_day(cur.effective_day_index) == cur.tai_minus_utc_s,
+                    "effective day offset matches");
+        expect_true(tm::is_positive_leap_second_day(cur.effective_day_index - 1),
+                    "previous day flagged positive leap-second day");
+
+        const tm::UtcEpoch ub{cur.effective_day_index - 1, 86399.0};
+        const tm::UtcEpoch ul{cur.effective_day_index - 1, 86400.0};
+        const tm::UtcEpoch ua{cur.effective_day_index, 0.0};
+        const tm::TaiEpoch tb = tm::utc_to_tai(ub);
+        const tm::TaiEpoch tl = tm::utc_to_tai(ul);
+        const tm::TaiEpoch ta = tm::utc_to_tai(ua);
+        expect_near(tm::SplitEpoch::diff_seconds(tl.raw, tb.raw), 1.0, 1e-12, "all transitions leap-before=1s");
+        expect_near(tm::SplitEpoch::diff_seconds(ta.raw, tl.raw), 1.0, 1e-12, "all transitions after-leap=1s");
+        const tm::UtcEpoch rl = tm::tai_to_utc(tl);
+        expect_true(rl.raw.day_index == ul.raw.day_index, "all transitions leap day preserved");
+        expect_near(rl.raw.seconds_of_day, 86400.0, 1e-12, "all transitions leap sec preserved");
+    }
+
+    // checked overflow guards in split epoch arithmetic and normalization
+    expect_throws([&] { (void)tm::normalize_uniform_day(0, 1.0e20); }, "reject float-to-int64 carry overflow");
+    expect_throws([&] {
+        (void)tm::normalize_uniform_day(std::numeric_limits<std::int64_t>::max(), 86400.0);
+    }, "reject int64 day carry overflow");
+    expect_throws([&] {
+        const tm::SplitEpoch a{std::numeric_limits<std::int64_t>::max(), 0.0};
+        const tm::SplitEpoch b{std::numeric_limits<std::int64_t>::min(), 0.0};
+        (void)tm::SplitEpoch::diff_seconds(a, b);
+    }, "reject int64 diff_seconds overflow");
     expect_true(tm::make_utc(2027, 6, 29, 0, 0, 0.0, true).raw.day_index > 0, "opt-in allows post-c72");
 }
 
@@ -120,22 +154,33 @@ void test_celestial_catalog_and_ephemeris_providers() {
     expect_near(earth.mu_m3_s2, 3.98600435507e14, 0.0, "de440 earth gm");
     expect_near(earth_p1.mu_m3_s2, warpcad::physics::earth_j2000().mu_m3_s2, 0.0, "legacy p1 preserved");
     expect_true(earth.mu_m3_s2 != earth_p1.mu_m3_s2, "de440 != legacy p1");
+    expect_true(earth.gm_source == "JPL_DE440" && earth.radius_source == "WGS84",
+                "earth separate gm and radius provenance");
     expect_true(mars.is_system_gm && jup.is_system_gm, "mars/jupiter marked system gm");
     sun.validate(); earth.validate(); moon.validate(); mars.validate(); jup.validate();
 
-    // static provider + provenance validation
+    // static provider enforces zero inertial velocity (dr/dt = v = 0)
     env::EphemerisProvenance static_prov;
     static_prov.source = "custom_static";
     static_prov.version = "v1";
     static_prov.native_time_scale = tm::TimeScale::Tdb;
     env::StaticEphemerisProvider sp(static_prov, {
-        {"earth", {{0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}}},
-        {"moon", {{384400000.0, 0.0, 0.0}, {0.0, 1022.0, 0.0}}},
+        {"earth", {0.0, 0.0, 0.0}},
+        {"moon", {384400000.0, 0.0, 0.0}},
     });
     const tm::TdbEpoch epoch = tm::utc_to_tdb(tm::make_utc(2026, 1, 1, 0, 0, 0.0));
     const auto q_moon = sp.query("moon", epoch);
     expect_true(q_moon.ok && q_moon.position_i_m.x == 384400000.0, "static moon query ok");
+    expect_near(q_moon.velocity_i_m_s.norm(), 0.0, 0.0, "static moon zero velocity");
     expect_true(!sp.query("pluto", epoch).ok, "static unknown body fails closed");
+
+    // malformed unnormalized query epochs rejected by both providers
+    const tm::TdbEpoch bad_hi{{epoch.raw.day_index, 90000.0}};
+    const tm::TdbEpoch bad_neg{{epoch.raw.day_index, -1.0}};
+    const tm::TdbEpoch bad_nan{{epoch.raw.day_index, std::numeric_limits<double>::quiet_NaN()}};
+    expect_true(!sp.query("moon", bad_hi).ok, "static rejects sod >= 86400");
+    expect_true(!sp.query("moon", bad_neg).ok, "static rejects negative sod");
+    expect_true(!sp.query("moon", bad_nan).ok, "static rejects nan sod");
 
     // analytical kepler provider (quarter period on circular orbit)
     const double r0 = 10000000.0;
@@ -151,6 +196,9 @@ void test_celestial_catalog_and_ephemeris_providers() {
     expect_true(kq.ok, "kepler provider query ok");
     expect_near(kq.position_i_m.x, 0.0, 1e-6, "kepler provider x = 0 at t/4");
     expect_near(kq.position_i_m.y, r0, 1e-6, "kepler provider y = r0 at t/4");
+    expect_true(!kp.query("orbiter", bad_hi).ok, "kepler rejects sod >= 86400");
+    expect_true(!kp.query("orbiter", bad_neg).ok, "kepler rejects negative sod");
+    expect_true(!kp.query("orbiter", bad_nan).ok, "kepler rejects nan sod");
 
     // out-of-coverage query fails closed
     const tm::TdbEpoch far_future{epoch.raw.day_index + 100, 0.0};

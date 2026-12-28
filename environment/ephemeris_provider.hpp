@@ -53,21 +53,16 @@ public:
     virtual BodyEphemerisState query(std::string_view body_id, const time::TdbEpoch& epoch_tdb) const = 0;
 };
 
-// static fixed-position body provider (custom mode / static multi-body tests)
+// static fixed-position body provider: stationary bodies always have zero inertial velocity
 class StaticEphemerisProvider final : public IEphemerisProvider {
 public:
-    struct Entry {
-        math::Vec3 position_i_m{};
-        math::Vec3 velocity_i_m_s{};
-    };
-
     StaticEphemerisProvider(EphemerisProvenance prov,
-                            std::map<std::string, Entry, std::less<>> entries)
-        : provenance_(std::move(prov)), entries_(std::move(entries)) {
+                            std::map<std::string, math::Vec3, std::less<>> positions_i_m)
+        : provenance_(std::move(prov)), positions_(std::move(positions_i_m)) {
         provenance_.validate();
-        for (const auto& [id, e] : entries_) {
-            if (id.empty() || !e.position_i_m.is_finite() || !e.velocity_i_m_s.is_finite()) {
-                throw std::domain_error("invalid static ephemeris entry");
+        for (const auto& [id, pos] : positions_) {
+            if (id.empty() || !pos.is_finite()) {
+                throw std::domain_error("invalid static ephemeris position entry");
             }
         }
     }
@@ -75,19 +70,20 @@ public:
     const EphemerisProvenance& provenance() const override { return provenance_; }
 
     BodyEphemerisState query(std::string_view body_id, const time::TdbEpoch& epoch_tdb) const override {
-        if (!std::isfinite(epoch_tdb.raw.seconds_of_day)) {
-            return {false, {}, {}, "non-finite query epoch"};
+        if (!time::is_valid_uniform_epoch(epoch_tdb.raw)) {
+            return {false, {}, {}, "malformed or unnormalized tdb query epoch"};
         }
-        const auto it = entries_.find(body_id);
-        if (it == entries_.end()) {
+        const auto it = positions_.find(body_id);
+        if (it == positions_.end()) {
             return {false, {}, {}, "unknown body_id in static ephemeris"};
         }
-        return {true, it->second.position_i_m, it->second.velocity_i_m_s, {}};
+        // stationary body in f_i satisfies dr/dt = v = 0 identically
+        return {true, it->second, {0.0, 0.0, 0.0}, {}};
     }
 
 private:
     EphemerisProvenance provenance_{};
-    std::map<std::string, Entry, std::less<>> entries_{};
+    std::map<std::string, math::Vec3, std::less<>> positions_{};
 };
 
 // analytical elliptical keplerian provider relative to origin in f_i (offline, deterministic)
@@ -118,7 +114,7 @@ public:
                 !std::isfinite(o.eccentricity) || o.eccentricity < 0.0 || o.eccentricity >= 1.0 ||
                 !std::isfinite(o.inclination_rad) || !std::isfinite(o.raan_rad) ||
                 !std::isfinite(o.arg_perigee_rad) || !std::isfinite(o.mean_anomaly_at_epoch_rad) ||
-                !std::isfinite(o.epoch_tdb.raw.seconds_of_day)) {
+                !time::is_valid_uniform_epoch(o.epoch_tdb.raw)) {
                 throw std::domain_error("invalid keplerian ephemeris entry");
             }
         }
@@ -127,8 +123,8 @@ public:
     const EphemerisProvenance& provenance() const override { return provenance_; }
 
     BodyEphemerisState query(std::string_view body_id, const time::TdbEpoch& epoch_tdb) const override {
-        if (!std::isfinite(epoch_tdb.raw.seconds_of_day)) {
-            return {false, {}, {}, "non-finite query epoch"};
+        if (!time::is_valid_uniform_epoch(epoch_tdb.raw)) {
+            return {false, {}, {}, "malformed or unnormalized tdb query epoch"};
         }
         const auto it = orbits_.find(body_id);
         if (it == orbits_.end()) {

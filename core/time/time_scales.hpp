@@ -5,6 +5,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -67,10 +68,23 @@ struct SplitEpoch {
     std::int64_t day_index = kJ2000DayIndex;
     double seconds_of_day = kJ2000SecondsOfDay;
 
-    // exact difference (a - b) in seconds using integer-day subtraction first
+    // exact difference (a - b) in seconds using checked integer-day subtraction first
     static double diff_seconds(const SplitEpoch& a, const SplitEpoch& b) {
+        if (!std::isfinite(a.seconds_of_day) || !std::isfinite(b.seconds_of_day)) {
+            throw std::domain_error("split epoch seconds_of_day must be finite");
+        }
+        constexpr std::int64_t kMax = std::numeric_limits<std::int64_t>::max();
+        constexpr std::int64_t kMin = std::numeric_limits<std::int64_t>::min();
+        if ((b.day_index < 0 && a.day_index > kMax + b.day_index) ||
+            (b.day_index > 0 && a.day_index < kMin + b.day_index)) {
+            throw std::overflow_error("split epoch day_index subtraction overflow");
+        }
         const std::int64_t d_day = a.day_index - b.day_index;
-        return static_cast<double>(d_day) * kSecondsPerDay + (a.seconds_of_day - b.seconds_of_day);
+        const double diff = static_cast<double>(d_day) * kSecondsPerDay + (a.seconds_of_day - b.seconds_of_day);
+        if (!std::isfinite(diff)) {
+            throw std::overflow_error("split epoch difference overflow");
+        }
+        return diff;
     }
 
     // secondary scalar for low-order trig formulas only (never canonical storage)
@@ -84,19 +98,42 @@ struct SplitEpoch {
     }
 };
 
-// carry/borrow uniform 86400-second day boundary (used by tai, tt, tdb)
+// canonical uniform-scale epoch check (tai, tt, tdb): 0 <= seconds_of_day < 86400
+inline bool is_valid_uniform_epoch(const SplitEpoch& e) {
+    return std::isfinite(e.seconds_of_day) && e.seconds_of_day >= 0.0 &&
+           e.seconds_of_day < kSecondsPerDay;
+}
+
+// carry/borrow uniform 86400-second day boundary with checked float-to-int64 conversion
 inline SplitEpoch normalize_uniform_day(std::int64_t day_index, double seconds_of_day) {
     if (!std::isfinite(seconds_of_day)) {
         throw std::domain_error("seconds_of_day must be finite");
     }
     const double whole_days = std::floor(seconds_of_day / kSecondsPerDay);
+    // bound before casting to int64_t to prevent undefined behavior
+    constexpr double kMaxCarryDays = 1.0e15;
+    if (!std::isfinite(whole_days) || std::abs(whole_days) > kMaxCarryDays) {
+        throw std::overflow_error("seconds_of_day carry exceeds int64 day range");
+    }
     const std::int64_t d_carry = static_cast<std::int64_t>(whole_days);
+    constexpr std::int64_t kMax = std::numeric_limits<std::int64_t>::max();
+    constexpr std::int64_t kMin = std::numeric_limits<std::int64_t>::min();
+    if ((d_carry > 0 && day_index > kMax - d_carry) ||
+        (d_carry < 0 && day_index < kMin - d_carry)) {
+        throw std::overflow_error("day_index carry overflow");
+    }
     double sec = seconds_of_day - whole_days * kSecondsPerDay;
     std::int64_t day = day_index + d_carry;
     if (sec < 0.0) {
+        if (day == kMin) {
+            throw std::overflow_error("day_index borrow underflow");
+        }
         sec += kSecondsPerDay;
         --day;
     } else if (sec >= kSecondsPerDay) {
+        if (day == kMax) {
+            throw std::overflow_error("day_index carry overflow");
+        }
         sec -= kSecondsPerDay;
         ++day;
     }
