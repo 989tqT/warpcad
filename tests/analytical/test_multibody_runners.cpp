@@ -196,8 +196,10 @@ void test_prescribed_dynamic_earth_moon_and_errors() {
     hit_cfg.bodies_are_static = true;
     sim::PrescribedMultiBodyRunner hit_runner(hit_cfg);
     expect_true(hit_runner.snapshot().status == sim::SimStatus::ImpactOrSingularity &&
-                    hit_runner.snapshot().impact_body_id == "moon",
-                "prescribed initial impact reports moon id");
+                    hit_runner.snapshot().impact_body_id == "moon" &&
+                    !hit_runner.snapshot().derived_telemetry_valid &&
+                    hit_runner.snapshot().acceleration_m_s2.norm() == 0.0,
+                "prescribed initial impact reports moon id and invalidates derived telemetry");
     expect_true(hit_runner.run_until(10.0) == sim::SimStatus::ImpactOrSingularity,
                 "prescribed impact stays aborted");
 
@@ -208,7 +210,7 @@ void test_prescribed_dynamic_earth_moon_and_errors() {
     expect_true(bad_runner.snapshot().status == sim::SimStatus::InvalidConfig,
                 "null ephemeris fails InvalidConfig");
 
-    // mid-trajectory max-steps failure must expose last accepted time/state (not t0)
+    // mid-trajectory max-steps failure must expose consistent state + derived telemetry
     sim::PrescribedMultiBodyConfig cap_cfg = hit_cfg;
     cap_cfg.initial_state = {7.0e6, 0.0, 0.0, 0.0, 7500.0, 0.0, 0.0};
     cap_cfg.rk45.max_total_steps = 2;
@@ -218,8 +220,30 @@ void test_prescribed_dynamic_earth_moon_and_errors() {
                 "prescribed max_total_steps aborts cleanly");
     const auto cap_snap = cap_runner.snapshot();
     expect_true(cap_snap.accepted_steps == 2 && cap_snap.time_s > 0.0 &&
-                    cap_snap.state.position().x != 7.0e6,
-                "prescribed failure snapshot exposes last accepted state and time");
+                    cap_snap.state.position().x != 7.0e6 &&
+                    cap_snap.derived_telemetry_valid,
+                "prescribed failure snapshot exposes last accepted state, time, and valid telemetry");
+    // independently recompute accel, P, L, specific/total energy at cap_snap state
+    const Vec3 p_r = cap_snap.state.position();
+    const Vec3 p_v = cap_snap.state.velocity();
+    const double p_m = cap_snap.state.total_mass(cap_cfg.dry_mass_kg);
+    const std::vector<phys::ActiveBodyState> static_bodies{
+        {earth, {0.0, 0.0, 0.0}},
+        {moon, {d_em, 0.0, 0.0}},
+    };
+    const auto exp_g = phys::direct_barycentric_gravity(p_r, static_bodies);
+    const auto exp_pot = phys::multi_body_potential(p_r, static_bodies);
+    const double exp_eps = 0.5 * p_v.norm_sq() + exp_pot.potential_j_kg;
+    expect_near((cap_snap.acceleration_m_s2 - exp_g.acceleration_m_s2).norm(), 0.0, 1e-14,
+                "prescribed failure accel matches recomputed value");
+    expect_near((cap_snap.linear_momentum_kg_m_s - p_v * p_m).norm(), 0.0, 1e-9,
+                "prescribed failure linear momentum matches recomputed value");
+    expect_near((cap_snap.angular_momentum_kg_m2_s - p_r.cross(p_v * p_m)).norm(), 0.0, 1e-3,
+                "prescribed failure angular momentum matches recomputed value");
+    expect_near(cap_snap.specific_mechanical_energy_j_kg, exp_eps, 1e-9,
+                "prescribed failure specific energy matches recomputed value");
+    expect_near(cap_snap.total_mechanical_energy_j, exp_eps * p_m, 1e-6,
+                "prescribed failure total energy matches recomputed value");
 }
 
 void test_vector_3f_closed_mutual_earth_moon() {
@@ -345,8 +369,10 @@ void test_closed_three_body_and_guards() {
     };
     sim::ClosedNBodyRunner bb_runner(bb_hit);
     expect_true(bb_runner.snapshot().status == sim::SimStatus::ImpactOrSingularity &&
-                    bb_runner.snapshot().impact_body_id == "earth:moon",
-                "body-body collision uses canonical sorted pair id");
+                    bb_runner.snapshot().impact_body_id == "earth:moon" &&
+                    !bb_runner.snapshot().derived_telemetry_valid &&
+                    bb_runner.snapshot().total_mechanical_energy_j == 0.0,
+                "body-body collision uses canonical sorted pair id and invalidates derived telemetry");
 
     sim::ClosedNBodyConfig sc_hit = cfg;
     sc_hit.spacecraft.position_i_m = {(1.0 - mu_star) * d_em + 1.0e6, 0.0, 0.0};
@@ -371,7 +397,7 @@ void test_closed_three_body_and_guards() {
     expect_true(sim::ClosedNBodyRunner(nan_cfg).snapshot().status == sim::SimStatus::NumericalError,
                 "non-finite body state rejected as NumericalError");
 
-    // closed mid-trajectory failure exposes last accepted time/state (not t0)
+    // closed mid-trajectory failure exposes consistent state + derived telemetry
     sim::ClosedNBodyConfig cap_closed = cfg;
     cap_closed.rk45.max_total_steps = 2;
     cap_closed.rk45.h_initial_s = 60.0;
@@ -381,8 +407,50 @@ void test_closed_three_body_and_guards() {
                 "closed rk4 max_total_steps aborts cleanly");
     const auto cc_snap = cap_closed_runner.snapshot();
     expect_true(cc_snap.accepted_steps == 2 && cc_snap.time_s > 0.0 &&
-                    (cc_snap.bodies[1].position_i_m - r_m0).norm() > 0.0,
-                "closed failure snapshot exposes last accepted state and time");
+                    (cc_snap.bodies[1].position_i_m - r_m0).norm() > 0.0 &&
+                    cc_snap.derived_telemetry_valid,
+                "closed failure snapshot exposes last accepted state, time, and valid telemetry");
+    // independently recompute accelerations, P, L, E from cc_snap positions/velocities
+    const double g_c = cap_closed.g_m3_kg_s2;
+    const auto& cb0 = cc_snap.bodies[0]; // earth
+    const auto& cb1 = cc_snap.bodies[1]; // moon
+    const double m_sc = cc_snap.spacecraft_mass_kg;
+    const Vec3 r_sc = cc_snap.spacecraft_position_i_m;
+    const Vec3 v_sc = cc_snap.spacecraft_velocity_i_m_s;
+    const Vec3 exp_p = cb0.velocity_i_m_s * cb0.mass_kg + cb1.velocity_i_m_s * cb1.mass_kg +
+                       v_sc * m_sc;
+    const Vec3 exp_l = cb0.position_i_m.cross(cb0.velocity_i_m_s * cb0.mass_kg) +
+                       cb1.position_i_m.cross(cb1.velocity_i_m_s * cb1.mass_kg) +
+                       r_sc.cross(v_sc * m_sc);
+    const double d01 = (cb1.position_i_m - cb0.position_i_m).norm();
+    const double d0s = (r_sc - cb0.position_i_m).norm();
+    const double d1s = (r_sc - cb1.position_i_m).norm();
+    const double exp_e = 0.5 * cb0.mass_kg * cb0.velocity_i_m_s.norm_sq() +
+                         0.5 * cb1.mass_kg * cb1.velocity_i_m_s.norm_sq() +
+                         0.5 * m_sc * v_sc.norm_sq() -
+                         (cb0.mass_kg * cb1.spec.mu_m3_s2) / d01 -
+                         (m_sc * cb0.spec.mu_m3_s2) / d0s -
+                         (m_sc * cb1.spec.mu_m3_s2) / d1s;
+    const Vec3 exp_a0 = (cb1.position_i_m - cb0.position_i_m) * (cb1.spec.mu_m3_s2 / (d01 * d01 * d01)) +
+                        (r_sc - cb0.position_i_m) * ((g_c * m_sc) / (d0s * d0s * d0s));
+    const Vec3 exp_a1 = (cb0.position_i_m - cb1.position_i_m) * (cb0.spec.mu_m3_s2 / (d01 * d01 * d01)) +
+                        (r_sc - cb1.position_i_m) * ((g_c * m_sc) / (d1s * d1s * d1s));
+    const Vec3 exp_asc = (cb0.position_i_m - r_sc) * (cb0.spec.mu_m3_s2 / (d0s * d0s * d0s)) +
+                         (cb1.position_i_m - r_sc) * (cb1.spec.mu_m3_s2 / (d1s * d1s * d1s));
+    expect_near((cb0.acceleration_i_m_s2 - exp_a0).norm(), 0.0, 1e-18,
+                "closed failure earth accel matches recomputed value");
+    expect_near((cb1.acceleration_i_m_s2 - exp_a1).norm(), 0.0, 1e-16,
+                "closed failure moon accel matches recomputed value");
+    expect_near((cc_snap.spacecraft_acceleration_i_m_s2 - exp_asc).norm(), 0.0, 1e-14,
+                "closed failure spacecraft accel matches recomputed value");
+    const double p_scale_cc = cb0.mass_kg * cb0.velocity_i_m_s.norm() +
+                              cb1.mass_kg * cb1.velocity_i_m_s.norm() + m_sc * v_sc.norm();
+    expect_true((cc_snap.total_linear_momentum_kg_m_s - exp_p).norm() / p_scale_cc <= 1e-15,
+                "closed failure P matches recomputed value");
+    expect_true((cc_snap.total_angular_momentum_kg_m2_s - exp_l).norm() / exp_l.norm() <= 1e-15,
+                "closed failure L matches recomputed value");
+    expect_true(std::abs(cc_snap.total_mechanical_energy_j - exp_e) / std::abs(exp_e) <= 1e-15,
+                "closed failure E matches recomputed value");
 }
 
 } // namespace

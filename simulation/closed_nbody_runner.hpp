@@ -60,6 +60,7 @@ struct ClosedNBodySnapshot {
     math::Vec3 total_linear_momentum_kg_m_s{};
     math::Vec3 total_angular_momentum_kg_m2_s{};
     double total_mechanical_energy_j = 0.0;
+    bool derived_telemetry_valid = false;
     physics::ConservationStatus conservation{};
     std::string impact_body_id{};
     std::size_t accepted_steps = 0;
@@ -289,8 +290,19 @@ private:
         y[base + 3] = v.x; y[base + 4] = v.y; y[base + 5] = v.z;
     }
 
+    void clear_derived_telemetry() {
+        for (auto& b : snap_.bodies) {
+            b.acceleration_i_m_s2 = {};
+        }
+        snap_.spacecraft_acceleration_i_m_s2 = {};
+        snap_.total_linear_momentum_kg_m_s = {};
+        snap_.total_angular_momentum_kg_m2_s = {};
+        snap_.total_mechanical_energy_j = 0.0;
+        snap_.derived_telemetry_valid = false;
+    }
+
     SimStatus abort_run(SimStatus st, const std::string& impact_id, const std::string& err) {
-        // preserve last accepted internal positions, velocities, and time on failure
+        // sync last accepted positions, velocities, time, and recompute derived telemetry non-recursively
         const std::size_t n_b = body_count();
         const std::size_t expected = 6 * (n_b + (has_sc() ? 1 : 0));
         if (state_.size() == expected && n_b > 0) {
@@ -301,13 +313,38 @@ private:
                 snap_.bodies[i].mass_kg = bodies_[i].mass_kg;
                 snap_.bodies[i].position_i_m = get_pos(state_, 6 * i);
                 snap_.bodies[i].velocity_i_m_s = get_vel(state_, 6 * i);
+                snap_.bodies[i].acceleration_i_m_s2 = {};
             }
             if (has_sc()) {
                 snap_.has_spacecraft = true;
                 snap_.spacecraft_mass_kg = cfg_.spacecraft.mass_kg;
                 snap_.spacecraft_position_i_m = get_pos(state_, sc_offset());
                 snap_.spacecraft_velocity_i_m_s = get_vel(state_, sc_offset());
+                snap_.spacecraft_acceleration_i_m_s2 = {};
+            } else {
+                snap_.has_spacecraft = false;
             }
+
+            ClosedNBodySnapshot derived{};
+            SimStatus d_fail = SimStatus::NumericalError;
+            std::string d_impact;
+            std::string d_err;
+            if (try_compute_derived_telemetry(derived, d_fail, d_impact, d_err)) {
+                snap_.bodies = std::move(derived.bodies);
+                snap_.has_spacecraft = derived.has_spacecraft;
+                snap_.spacecraft_mass_kg = derived.spacecraft_mass_kg;
+                snap_.spacecraft_position_i_m = derived.spacecraft_position_i_m;
+                snap_.spacecraft_velocity_i_m_s = derived.spacecraft_velocity_i_m_s;
+                snap_.spacecraft_acceleration_i_m_s2 = derived.spacecraft_acceleration_i_m_s2;
+                snap_.total_linear_momentum_kg_m_s = derived.total_linear_momentum_kg_m_s;
+                snap_.total_angular_momentum_kg_m2_s = derived.total_angular_momentum_kg_m2_s;
+                snap_.total_mechanical_energy_j = derived.total_mechanical_energy_j;
+                snap_.derived_telemetry_valid = true;
+            } else {
+                clear_derived_telemetry();
+            }
+        } else {
+            clear_derived_telemetry();
         }
         snap_.status = st;
         snap_.impact_body_id = (st == SimStatus::ImpactOrSingularity) ? impact_id : std::string{};
@@ -516,18 +553,18 @@ private:
         return true;
     }
 
-    bool refresh_telemetry(SimStatus target_status) {
+    // pure read-only derived telemetry calculation (never calls abort_run)
+    bool try_compute_derived_telemetry(ClosedNBodySnapshot& out,
+                                       SimStatus& fail_status,
+                                       std::string& impact_id,
+                                       std::string& err) const {
         std::vector<double> dydt(state_.size(), 0.0);
-        SimStatus fail_status = SimStatus::NumericalError;
-        std::string impact_id;
-        std::string err;
         if (!eval_rhs(state_, dydt, fail_status, impact_id, err)) {
-            (void)abort_run(fail_status, impact_id, err);
             return false;
         }
 
         const std::size_t n_b = body_count();
-        snap_.bodies.resize(n_b);
+        out.bodies.resize(n_b);
         math::Vec3 p_tot{0.0, 0.0, 0.0};
         math::Vec3 l_tot{0.0, 0.0, 0.0};
         double ke = 0.0;
@@ -538,7 +575,7 @@ private:
             const math::Vec3 v = get_vel(state_, 6 * i);
             const math::Vec3 a = get_vel(dydt, 6 * i);
             const double m = bodies_[i].mass_kg;
-            snap_.bodies[i] = {bodies_[i].spec, m, r, v, a};
+            out.bodies[i] = {bodies_[i].spec, m, r, v, a};
             const math::Vec3 pi = v * m;
             p_tot += pi;
             l_tot += r.cross(pi);
@@ -550,11 +587,11 @@ private:
             const math::Vec3 r_sc = get_pos(state_, sc_offset());
             const math::Vec3 v_sc = get_vel(state_, sc_offset());
             const math::Vec3 a_sc = get_vel(dydt, sc_offset());
-            snap_.has_spacecraft = true;
-            snap_.spacecraft_mass_kg = cfg_.spacecraft.mass_kg;
-            snap_.spacecraft_position_i_m = r_sc;
-            snap_.spacecraft_velocity_i_m_s = v_sc;
-            snap_.spacecraft_acceleration_i_m_s2 = a_sc;
+            out.has_spacecraft = true;
+            out.spacecraft_mass_kg = cfg_.spacecraft.mass_kg;
+            out.spacecraft_position_i_m = r_sc;
+            out.spacecraft_velocity_i_m_s = v_sc;
+            out.spacecraft_acceleration_i_m_s2 = a_sc;
             if (sc_massive) {
                 const math::Vec3 p_sc = v_sc * cfg_.spacecraft.mass_kg;
                 p_tot += p_sc;
@@ -562,33 +599,73 @@ private:
                 ke += 0.5 * cfg_.spacecraft.mass_kg * v_sc.norm_sq();
             }
         } else {
-            snap_.has_spacecraft = false;
+            out.has_spacecraft = false;
         }
 
         // mutual potential energy -sum_{i < j} m_i * mu_j / dist_ij
         for (std::size_t i = 0; i < n_b; ++i) {
             const math::Vec3 r_i = get_pos(state_, 6 * i);
             for (std::size_t j = i + 1; j < n_b; ++j) {
+                if (bodies_[i].spec.mu_m3_s2 == 0.0 && bodies_[j].spec.mu_m3_s2 == 0.0) {
+                    continue;
+                }
                 const double dist = physics::detail::safe_norm(get_pos(state_, 6 * j) - r_i);
+                if (!std::isfinite(dist) || dist <= 0.0) {
+                    fail_status = SimStatus::NumericalError;
+                    impact_id.clear();
+                    err = "invalid pairwise distance in potential telemetry";
+                    return false;
+                }
                 pe += -(bodies_[i].mass_kg * bodies_[j].spec.mu_m3_s2) / dist;
             }
-            if (sc_massive) {
+            if (sc_massive && bodies_[i].spec.mu_m3_s2 > 0.0) {
                 const double dist = physics::detail::safe_norm(get_pos(state_, sc_offset()) - r_i);
+                if (!std::isfinite(dist) || dist <= 0.0) {
+                    fail_status = SimStatus::NumericalError;
+                    impact_id.clear();
+                    err = "invalid spacecraft distance in potential telemetry";
+                    return false;
+                }
                 pe += -(cfg_.spacecraft.mass_kg * bodies_[i].spec.mu_m3_s2) / dist;
             }
         }
 
         const double e_tot = ke + pe;
         if (!p_tot.is_finite() || !l_tot.is_finite() || !std::isfinite(e_tot)) {
-            (void)abort_run(SimStatus::NumericalError, {}, "non-finite conservation telemetry");
+            fail_status = SimStatus::NumericalError;
+            impact_id.clear();
+            err = "non-finite conservation telemetry";
+            return false;
+        }
+
+        out.total_linear_momentum_kg_m_s = p_tot;
+        out.total_angular_momentum_kg_m2_s = l_tot;
+        out.total_mechanical_energy_j = e_tot;
+        return true;
+    }
+
+    bool refresh_telemetry(SimStatus target_status) {
+        ClosedNBodySnapshot derived{};
+        SimStatus fail_status = SimStatus::NumericalError;
+        std::string impact_id;
+        std::string err;
+        if (!try_compute_derived_telemetry(derived, fail_status, impact_id, err)) {
+            (void)abort_run(fail_status, impact_id, err);
             return false;
         }
 
         snap_.status = target_status;
         snap_.time_s = t_s_;
-        snap_.total_linear_momentum_kg_m_s = p_tot;
-        snap_.total_angular_momentum_kg_m2_s = l_tot;
-        snap_.total_mechanical_energy_j = e_tot;
+        snap_.bodies = std::move(derived.bodies);
+        snap_.has_spacecraft = derived.has_spacecraft;
+        snap_.spacecraft_mass_kg = derived.spacecraft_mass_kg;
+        snap_.spacecraft_position_i_m = derived.spacecraft_position_i_m;
+        snap_.spacecraft_velocity_i_m_s = derived.spacecraft_velocity_i_m_s;
+        snap_.spacecraft_acceleration_i_m_s2 = derived.spacecraft_acceleration_i_m_s2;
+        snap_.total_linear_momentum_kg_m_s = derived.total_linear_momentum_kg_m_s;
+        snap_.total_angular_momentum_kg_m2_s = derived.total_angular_momentum_kg_m2_s;
+        snap_.total_mechanical_energy_j = derived.total_mechanical_energy_j;
+        snap_.derived_telemetry_valid = true;
         snap_.impact_body_id.clear();
         snap_.error.clear();
         return true;

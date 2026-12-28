@@ -42,6 +42,7 @@ struct PrescribedMultiBodySnapshot {
     math::Vec3 angular_momentum_kg_m2_s{};
     double specific_mechanical_energy_j_kg = 0.0;
     double total_mechanical_energy_j = 0.0;
+    bool derived_telemetry_valid = false;
     physics::ConservationStatus conservation{};
     environment::EphemerisProvenance ephemeris_provenance{};
     std::string impact_body_id{};
@@ -109,20 +110,23 @@ public:
                 h_hint_s_ = res.next_h_s;
                 snap_.time_s = t_s_;
                 snap_.state = y_;
-                const double m = y_.total_mass(cfg_.dry_mass_kg);
-                if (std::isfinite(m) && m > 0.0) {
-                    const math::Vec3 r = y_.position();
-                    const math::Vec3 v = y_.velocity();
-                    snap_.total_mass_kg = m;
-                    snap_.linear_momentum_kg_m_s = v * m;
-                    snap_.angular_momentum_kg_m2_s = r.cross(v * m);
-                }
                 try {
                     snap_.epoch_tdb = time::TdbEpoch::from_split(
                         cfg_.epoch_tdb0.raw.day_index, cfg_.epoch_tdb0.raw.seconds_of_day + t_s_);
                 } catch (const std::exception&) {
                     // keep previous epoch if t_s_ cannot be represented
                 }
+                PrescribedMultiBodySnapshot derived{};
+                SimStatus d_fail = SimStatus::NumericalError;
+                std::string d_impact;
+                std::string d_err;
+                if (try_compute_derived_telemetry(t_s_, y_, derived, d_fail, d_impact, d_err)) {
+                    apply_derived_telemetry(derived, true);
+                } else {
+                    clear_derived_telemetry();
+                }
+            } else {
+                clear_derived_telemetry();
             }
             if (res.status == physics::IntegratorStatus::StepSizeUnderflow) {
                 snap_.status = SimStatus::StepSizeUnderflow;
@@ -356,37 +360,82 @@ private:
         return grav;
     }
 
-    bool refresh_telemetry(SimStatus target_status) {
+    void clear_derived_telemetry() {
+        snap_.acceleration_m_s2 = {};
+        snap_.total_mass_kg = 0.0;
+        snap_.linear_momentum_kg_m_s = {};
+        snap_.angular_momentum_kg_m2_s = {};
+        snap_.specific_mechanical_energy_j_kg = 0.0;
+        snap_.total_mechanical_energy_j = 0.0;
+        snap_.derived_telemetry_valid = false;
+    }
+
+    void apply_derived_telemetry(const PrescribedMultiBodySnapshot& derived, bool valid) {
+        snap_.acceleration_m_s2 = derived.acceleration_m_s2;
+        snap_.total_mass_kg = derived.total_mass_kg;
+        snap_.linear_momentum_kg_m_s = derived.linear_momentum_kg_m_s;
+        snap_.angular_momentum_kg_m2_s = derived.angular_momentum_kg_m2_s;
+        snap_.specific_mechanical_energy_j_kg = derived.specific_mechanical_energy_j_kg;
+        snap_.total_mechanical_energy_j = derived.total_mechanical_energy_j;
+        snap_.derived_telemetry_valid = valid;
+    }
+
+    // pure read-only derived telemetry calculation (never mutates runner status or error)
+    bool try_compute_derived_telemetry(double t_s,
+                                       const physics::State7& y,
+                                       PrescribedMultiBodySnapshot& out,
+                                       SimStatus& fail_status,
+                                       std::string& impact_id,
+                                       std::string& err) const {
         std::vector<physics::ActiveBodyState> bodies_now(cfg_.bodies.size());
+        const auto grav = evaluate_gravity_at(t_s, y.position(), bodies_now, fail_status, impact_id, err);
+        if (!grav.ok) {
+            return false;
+        }
+        const auto pot = physics::multi_body_potential(y.position(), bodies_now);
+        if (!pot.ok) {
+            fail_status = (pot.status == physics::MultiBodyGravityStatus::ImpactOrSingularity)
+                              ? SimStatus::ImpactOrSingularity
+                              : SimStatus::NumericalError;
+            impact_id = pot.impact_body_id;
+            err = pot.error;
+            return false;
+        }
+        const math::Vec3 r = y.position();
+        const math::Vec3 v = y.velocity();
+        const double m = y.total_mass(cfg_.dry_mass_kg);
+        const double eps = 0.5 * v.norm_sq() + pot.potential_j_kg;
+        const double e_tot = eps * m;
+        const math::Vec3 p = v * m;
+        const math::Vec3 l = r.cross(p);
+        if (!std::isfinite(m) || m <= 0.0 || !std::isfinite(eps) || !std::isfinite(e_tot) ||
+            !p.is_finite() || !l.is_finite()) {
+            fail_status = SimStatus::NumericalError;
+            impact_id.clear();
+            err = "non-finite mass or derived telemetry";
+            return false;
+        }
+        out.acceleration_m_s2 = grav.acceleration_m_s2;
+        out.total_mass_kg = m;
+        out.linear_momentum_kg_m_s = p;
+        out.angular_momentum_kg_m2_s = l;
+        out.specific_mechanical_energy_j_kg = eps;
+        out.total_mechanical_energy_j = e_tot;
+        return true;
+    }
+
+    bool refresh_telemetry(SimStatus target_status) {
+        PrescribedMultiBodySnapshot derived{};
         SimStatus fail_status = SimStatus::NumericalError;
         std::string impact_id;
         std::string err;
-
-        const auto grav = evaluate_gravity_at(t_s_, y_.position(), bodies_now, fail_status, impact_id, err);
-        if (!grav.ok) {
+        if (!try_compute_derived_telemetry(t_s_, y_, derived, fail_status, impact_id, err)) {
+            snap_.time_s = t_s_;
+            snap_.state = y_;
+            clear_derived_telemetry();
             snap_.status = fail_status;
             snap_.impact_body_id = (fail_status == SimStatus::ImpactOrSingularity) ? impact_id : std::string{};
             snap_.error = err;
-            return false;
-        }
-
-        const auto pot = physics::multi_body_potential(y_.position(), bodies_now);
-        if (!pot.ok) {
-            snap_.status = (pot.status == physics::MultiBodyGravityStatus::ImpactOrSingularity)
-                               ? SimStatus::ImpactOrSingularity
-                               : SimStatus::NumericalError;
-            snap_.impact_body_id = pot.impact_body_id;
-            snap_.error = pot.error;
-            return false;
-        }
-
-        const math::Vec3 r = y_.position();
-        const math::Vec3 v = y_.velocity();
-        const double m = y_.total_mass(cfg_.dry_mass_kg);
-        const double eps = 0.5 * v.norm_sq() + pot.potential_j_kg;
-        if (!std::isfinite(m) || m <= 0.0 || !std::isfinite(eps)) {
-            snap_.status = SimStatus::NumericalError;
-            snap_.error = "non-finite mass or specific energy telemetry";
             return false;
         }
 
@@ -395,12 +444,7 @@ private:
         snap_.epoch_tdb = time::TdbEpoch::from_split(
             cfg_.epoch_tdb0.raw.day_index, cfg_.epoch_tdb0.raw.seconds_of_day + t_s_);
         snap_.state = y_;
-        snap_.acceleration_m_s2 = grav.acceleration_m_s2;
-        snap_.total_mass_kg = m;
-        snap_.linear_momentum_kg_m_s = v * m;
-        snap_.angular_momentum_kg_m2_s = r.cross(v * m);
-        snap_.specific_mechanical_energy_j_kg = eps;
-        snap_.total_mechanical_energy_j = eps * m;
+        apply_derived_telemetry(derived, true);
         snap_.impact_body_id.clear();
         snap_.error.clear();
         return true;
