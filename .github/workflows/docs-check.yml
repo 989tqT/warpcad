@@ -44,6 +44,7 @@ jobs:
               "docs/SPEC-v0.1.md",
               "docs/PHASE1-SPEC.md",
               "docs/PHASE2-SPEC.md",
+              "docs/PHASE3-SPEC.md",
               "docs/PHYSICS-CONVENTIONS.md",
               "docs/ARCHITECTURE.md",
               "docs/ROADMAP.md",

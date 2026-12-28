@@ -22,26 +22,25 @@ Completed deliverables:
 - Analytical verification tests (`inertial_coast`, `kepler_orbit`, `orbital_elements`, `tsiolkovsky`, `integrator_convergence`).
 - Minor API backlog item: add sensible upper-bound check on `state_to_elements(..., tol)` before exposing externally.
 
-## Phase 2 — Spacecraft Assembly & 6-DOF Dynamics (Planning Active)
+## Phase 2 — Spacecraft Assembly & 6-DOF Dynamics (Completed)
 
-Normative spec: [PHASE2-SPEC.md](PHASE2-SPEC.md).
+Completed across vertical slices 2A–2D and closed at commit `6ae82a9` with 5/5 remote CI checks passing (13/13 `CTest` targets across GCC, Clang, MSVC, Sanitizers; `docs-check` passing). Normative spec: [PHASE2-SPEC.md](PHASE2-SPEC.md).
+
+Completed deliverables:
+- `cad/assembly` model connecting components, `fixed_centroid_lumped` / `axial_settled` tank models, thruster mounts (authoritative thrust/Isp/tank link), and live `MassProperties` + analytical moving-CoM derivative.
+- Coupled 6-DOF `AugmentedState` (`13 + N_tanks`), separated `constant_inertia` and `quasi_static_inertia` modes, independent/simultaneous per-tank depletion splitting (bounded `1 - 1e-13` pre-depletion backoff), and structural datum reconstruction.
+- Verified Vectors A–F plus `enforce_non_negative_tanks` RK45 trial-stage validation.
+
+## Phase 3 — Solar-System Multi-Body Gravity & Ephemeris Provenance (Planning Active)
+
+Normative spec: [PHASE3-SPEC.md](PHASE3-SPEC.md).
 
 Deliverables:
-- `cad/assembly` model connecting validated project components, `fixed_centroid_lumped` / `axial_settled` tank fill models, and body-mounted thrusters to live `MassProperties`.
-- Coupled 6-DOF rigid-body dynamics (`State14`, scalar-first `q_BI`, Euler's equations in `F_CM`, thruster lever-arm torques) keeping Phase 1 3-DOF interface intact.
-- Analytical rigid-body tests (axisymmetric precession, off-axis torque, tank CoM/inertia shift, coupled orbital tumble conservation).
-- GUI, 3D viewport, and Open CASCADE B-Rep remain deferred until headless assembly + 6-DOF pass verification.
-
-## Phase 3 — Solar System Environment
-
-Deliverables:
-- Celestial body library: `Sun`, `Earth`, `Moon`, `Mars`, `Jupiter`, `Custom Body`.
-- Local reference frame switching and multi-body gravity summation.
-- Realistic (epoch ephemeris) and Custom modes.
-
-Exit checks:
-- Multi-body trajectory test matches published reference (e.g., GMAT or analytical benchmark).
-- Camera-relative rendering shows zero precision jitter at Earth-Sun (`1 AU`) and Jupiter (`5.2 AU`) scales.
+- Time-scale conversions (`UTC` / `TAI` / `TT` / `TDB`) with versioned leap-second table.
+- Celestial body library (`Sun`, `Earth`, `Moon`, `Mars`, `Jupiter`, `Custom Body`) with verified JPL DE440 `GM` constants and `EphemerisProvenance`.
+- Multi-body gravity (direct barycentric + cancellation-free Battin `f(q)` third-body form) with per-body impact reporting.
+- Analytical & cross-validated tests (Vectors 3A–3F).
+- GUI, 3D viewport, and Open CASCADE remain deferred.
 
 ## Phase 4 — Variable-Mass Rotational Control-Volume & Perturbations (Level 2 Complete)
 
