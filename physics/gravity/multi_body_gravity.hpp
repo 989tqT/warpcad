@@ -54,40 +54,41 @@ inline double safe_norm(const math::Vec3& v) {
     return std::hypot(v.x, v.y, v.z);
 }
 
-// compute -mu / r^3 via sequential division to avoid spurious r^3 overflow at large r
-inline bool safe_neg_mu_over_r3(double mu, double r, double& out_scale) {
+// compute mu / r^2 via sequential division to avoid r^2/r^3 overflow or premature r^-3 underflow
+inline bool safe_mu_over_r2(double mu, double r, double& out_mag) {
     if (!std::isfinite(mu) || mu < 0.0 || !std::isfinite(r) || r <= 0.0) {
         return false;
     }
-    const double scale = ((-mu / r) / r) / r;
-    if (!std::isfinite(scale)) {
+    const double mag = (mu / r) / r;
+    if (!std::isfinite(mag)) {
         return false;
     }
-    out_scale = scale;
+    out_mag = mag;
     return true;
 }
 
-inline bool validate_body_list(const std::vector<ActiveBodyState>& bodies, std::string& error_out) {
+inline MultiBodyGravityStatus validate_body_list(const std::vector<ActiveBodyState>& bodies,
+                                                 std::string& error_out) {
     std::set<std::string, std::less<>> seen_ids;
     for (const auto& body : bodies) {
         try {
             body.spec.validate();
         } catch (const std::domain_error& ex) {
             error_out = ex.what();
-            return false;
+            return MultiBodyGravityStatus::InvalidInput;
         }
         if (!body.position_i_m.is_finite()) {
             error_out = "non-finite body position for id: " + body.spec.id;
-            return false;
+            return MultiBodyGravityStatus::NumericalError;
         }
         const auto [it, inserted] = seen_ids.emplace(body.spec.id);
         (void)it;
         if (!inserted) {
             error_out = "duplicate body id: " + body.spec.id;
-            return false;
+            return MultiBodyGravityStatus::InvalidInput;
         }
     }
-    return true;
+    return MultiBodyGravityStatus::Ok;
 }
 
 // deterministic collision selection: deepest penetration margin first, then lexicographical id
@@ -176,15 +177,16 @@ inline MultiBodyGravityResult third_body_perturbation_battin(const math::Vec3& r
                 "invalid battin f(q) domain for body: " + body_j.id};
     }
 
-    double scale = 0.0;
-    if (!detail::safe_neg_mu_over_r3(body_j.mu_m3_s2, dist_j, scale)) {
+    double mag = 0.0;
+    if (!detail::safe_mu_over_r2(body_j.mu_m3_s2, dist_j, mag)) {
         return {false, MultiBodyGravityStatus::NumericalError, {}, {},
                 "invalid gravitational scale for body: " + body_j.id};
     }
 
-    const math::Vec3 bracket = r_sc_m + r_cj_m * fq.value;
-    const math::Vec3 accel = bracket * scale;
-    if (!bracket.is_finite() || !accel.is_finite()) {
+    // divide vectors by dist_j before applying mu / dist_j^2 to avoid r^-3 underflow
+    const math::Vec3 bracket_hat = r_sc_m / dist_j + (r_cj_m / dist_j) * fq.value;
+    const math::Vec3 accel = bracket_hat * (-mag);
+    if (!bracket_hat.is_finite() || !accel.is_finite()) {
         return {false, MultiBodyGravityStatus::NumericalError, {}, {},
                 "non-finite battin acceleration for body: " + body_j.id};
     }
@@ -192,15 +194,16 @@ inline MultiBodyGravityResult third_body_perturbation_battin(const math::Vec3& r
 }
 
 // direct barycentric multi-body gravity in global f_i:
-// a(r) = -sum_j mu_j * (r - r_j) / ||r - r_j||^3
+// a(r) = -sum_j (mu_j / ||d_j||^2) * (d_j / ||d_j||)
 inline MultiBodyGravityResult direct_barycentric_gravity(const math::Vec3& r_i_m,
                                                          const std::vector<ActiveBodyState>& bodies) {
     if (!r_i_m.is_finite()) {
         return {false, MultiBodyGravityStatus::NumericalError, {}, {}, "non-finite spacecraft position"};
     }
     std::string err;
-    if (!detail::validate_body_list(bodies, err)) {
-        return {false, MultiBodyGravityStatus::InvalidInput, {}, {}, err};
+    const auto val_status = detail::validate_body_list(bodies, err);
+    if (val_status != MultiBodyGravityStatus::Ok) {
+        return {false, val_status, {}, {}, err};
     }
 
     bool has_impact = false;
@@ -231,12 +234,12 @@ inline MultiBodyGravityResult direct_barycentric_gravity(const math::Vec3& r_i_m
             continue;
         }
 
-        double scale = 0.0;
-        if (!detail::safe_neg_mu_over_r3(body.spec.mu_m3_s2, dist, scale)) {
+        double mag = 0.0;
+        if (!detail::safe_mu_over_r2(body.spec.mu_m3_s2, dist, mag)) {
             return {false, MultiBodyGravityStatus::NumericalError, {}, {},
                     "invalid gravitational scale for body: " + body.spec.id};
         }
-        total_a += d * scale;
+        total_a += (d / dist) * (-mag);
         if (!total_a.is_finite()) {
             return {false, MultiBodyGravityStatus::NumericalError, {}, {},
                     "non-finite summed gravitational acceleration"};
@@ -263,8 +266,9 @@ inline MultiBodyGravityResult central_body_relative_gravity_battin(
         return {false, MultiBodyGravityStatus::InvalidInput, {}, {}, "central_body_id must not be empty"};
     }
     std::string err;
-    if (!detail::validate_body_list(bodies, err)) {
-        return {false, MultiBodyGravityStatus::InvalidInput, {}, {}, err};
+    const auto val_status = detail::validate_body_list(bodies, err);
+    if (val_status != MultiBodyGravityStatus::Ok) {
+        return {false, val_status, {}, {}, err};
     }
 
     std::size_t central_idx = bodies.size();
@@ -295,12 +299,12 @@ inline MultiBodyGravityResult central_body_relative_gravity_battin(
             detail::record_impact_candidate(has_impact, worst_margin, impact_id,
                                             dist_c, central.spec.min_radius_m, central.spec.id);
         } else {
-            double scale_c = 0.0;
-            if (!detail::safe_neg_mu_over_r3(central.spec.mu_m3_s2, dist_c, scale_c)) {
+            double mag_c = 0.0;
+            if (!detail::safe_mu_over_r2(central.spec.mu_m3_s2, dist_c, mag_c)) {
                 return {false, MultiBodyGravityStatus::NumericalError, {}, {},
                         "invalid gravitational scale for central body"};
             }
-            total_a = r_sc_m * scale_c;
+            total_a = (r_sc_m / dist_c) * (-mag_c);
             if (!total_a.is_finite()) {
                 return {false, MultiBodyGravityStatus::NumericalError, {}, {},
                         "non-finite central body acceleration"};
@@ -367,8 +371,9 @@ inline MultiBodyPotentialResult multi_body_potential(const math::Vec3& r_i_m,
         return {false, MultiBodyGravityStatus::NumericalError, 0.0, {}, "non-finite spacecraft position"};
     }
     std::string err;
-    if (!detail::validate_body_list(bodies, err)) {
-        return {false, MultiBodyGravityStatus::InvalidInput, 0.0, {}, err};
+    const auto val_status = detail::validate_body_list(bodies, err);
+    if (val_status != MultiBodyGravityStatus::Ok) {
+        return {false, val_status, 0.0, {}, err};
     }
 
     bool has_impact = false;

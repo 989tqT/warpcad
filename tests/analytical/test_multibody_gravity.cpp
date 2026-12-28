@@ -54,6 +54,7 @@ Vec3 cowell_third_body(const Vec3& r_sc, const Vec3& r_cj, double mu_j) {
     return (d / (d_norm * d_norm * d_norm) + r_cj / (r_norm * r_norm * r_norm)) * (-mu_j);
 }
 
+// static two-center point evaluation (trajectory energy conservation belongs in phase 3c)
 void test_vector_3a_static_two_center() {
     const auto m1 = env::custom_body("m1", "Mass 1", 1.0e14, 1.0e3);
     const auto m2 = env::custom_body("m2", "Mass 2", 1.0e14, 1.0e3);
@@ -187,8 +188,19 @@ void test_vector_3c_and_multi_ratio_battin_vs_cowell() {
     expect_true(g_em.ok && g_em_d.ok, "distant body gravity ok");
     expect_rel_near(g_em_d.acceleration_m_s2.x, g_em.acceleration_m_s2.x, 1e-15,
                     "distant body introduces zero cancellation");
-    expect_true(phys::third_body_perturbation_battin(r_leo, {1.0e160, 0.0, 0.0}, distant).ok,
-                "unit-scaled battin avoids r_cj^2 overflow at 1e160 m");
+
+    // extreme-distance regression: mu/r^3 (~1e-460) underflows, mu/r^2 (~1e-300) is representable
+    const auto super_distant = env::custom_body("super_distant", "Super Distant", 1.0e20, 1.0e4);
+    const auto d_ext = phys::direct_barycentric_gravity({1.0e160, 0.0, 0.0},
+                                                        {{super_distant, {0.0, 0.0, 0.0}}});
+    expect_true(d_ext.ok, "direct 1e160 m ok");
+    expect_rel_near(d_ext.acceleration_m_s2.x, -1.0e-300, 1e-15, "direct 1e160 m nonzero exact");
+
+    const auto b_ext = phys::third_body_perturbation_battin(
+        {1.0e158, 0.0, 0.0}, {1.0e160, 0.0, 0.0}, super_distant);
+    expect_true(b_ext.ok, "battin 1e160 m ok");
+    expect_rel_near(b_ext.acceleration_m_s2.x, 2.0304050607080847e-302, 1e-14,
+                    "battin 1e160 m nonzero exact");
 }
 
 void test_vector_3e_impact_and_domain_guards() {
@@ -251,8 +263,16 @@ void test_vector_3e_impact_and_domain_guards() {
                     phys::MultiBodyGravityStatus::NumericalError,
                 "battin rejects nan spacecraft position");
     expect_true(phys::direct_barycentric_gravity({1e7, 0.0, 0.0}, {{alpha, {nan, 0.0, 0.0}}}).status ==
-                    phys::MultiBodyGravityStatus::InvalidInput,
-                "barycentric rejects nan body position");
+                    phys::MultiBodyGravityStatus::NumericalError,
+                "barycentric returns NumericalError for nan body position");
+    expect_true(phys::central_body_relative_gravity_battin(
+                    {1e7, 0.0, 0.0}, "earth",
+                    {{earth, {0.0, 0.0, 0.0}}, {moon, {nan, 0.0, 0.0}}}).status ==
+                    phys::MultiBodyGravityStatus::NumericalError,
+                "battin returns NumericalError for nan body position");
+    expect_true(phys::multi_body_potential({1e7, 0.0, 0.0}, {{alpha, {nan, 0.0, 0.0}}}).status ==
+                    phys::MultiBodyGravityStatus::NumericalError,
+                "potential returns NumericalError for nan body position");
     expect_true(phys::direct_barycentric_gravity({1e7, 0.0, 0.0},
                                                  {{alpha, {0.0, 0.0, 0.0}}, {alpha, {1e7, 0.0, 0.0}}}).status ==
                     phys::MultiBodyGravityStatus::InvalidInput,
@@ -266,11 +286,15 @@ void test_vector_3e_impact_and_domain_guards() {
                     phys::MultiBodyGravityStatus::InvalidInput,
                 "reject coincident perturbing body");
 
-    // invalid body hidden behind collision still fails as InvalidInput
-    const auto invalid_hidden = phys::direct_barycentric_gravity(
+    // non-finite or invalid body hidden behind collision fails before reporting impact
+    const auto nan_hidden = phys::direct_barycentric_gravity(
         {0.0, 0.0, 0.0}, {{alpha, {100.0, 0.0, 0.0}}, {beta, {nan, 0.0, 0.0}}});
-    expect_true(invalid_hidden.status == phys::MultiBodyGravityStatus::InvalidInput,
-                "invalid body checked before reporting impact");
+    expect_true(nan_hidden.status == phys::MultiBodyGravityStatus::NumericalError,
+                "nan body checked before reporting impact");
+    const auto dup_hidden = phys::direct_barycentric_gravity(
+        {0.0, 0.0, 0.0}, {{alpha, {100.0, 0.0, 0.0}}, {alpha, {200.0, 0.0, 0.0}}});
+    expect_true(dup_hidden.status == phys::MultiBodyGravityStatus::InvalidInput,
+                "duplicate id checked before reporting impact");
 }
 
 } // namespace
