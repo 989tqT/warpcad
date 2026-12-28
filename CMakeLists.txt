@@ -71,4 +71,8 @@ if(BUILD_TESTING)
     add_executable(test_variable_mass_6dof tests/analytical/test_variable_mass_6dof.cpp)
     target_link_libraries(test_variable_mass_6dof PRIVATE warpcad_core)
     add_test(NAME analytical_variable_mass_6dof COMMAND test_variable_mass_6dof)
+
+    add_executable(test_time_and_ephemeris tests/unit/test_time_and_ephemeris.cpp)
+    target_link_libraries(test_time_and_ephemeris PRIVATE warpcad_core)
+    add_test(NAME unit_time_and_ephemeris COMMAND test_time_and_ephemeris)
 endif()

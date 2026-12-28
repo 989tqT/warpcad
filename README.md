@@ -2,7 +2,7 @@
 
 Desktop engineering workstation for designing spacecraft assemblies and simulating their physical motion in 3D space.
 
-Status: Phase 0–2 headless C++20 engine implemented (`core/`, `cad/assembly/`, `physics/`, `simulation/`) with 13 unit, analytical, and numerical `CTest` targets. No GUI, CAD kernel, or 3D viewport exists yet.
+Status: Phase 0–2 complete + Phase 3A (`core/time/`, `environment/`) implemented with 14 unit, analytical, and numerical `CTest` targets. No GUI, CAD kernel, or 3D viewport exists yet.
 
 ## Build & Test (Headless Core)
 
@@ -44,6 +44,7 @@ warpcad/
 │   ├── coordinates/frames.hpp
 │   ├── math/                  # vec3, mat3, quat, rigid transforms
 │   ├── project/               # v0.1 project validator
+│   ├── time/                  # split-epoch utc/tai/tt/tdb and iers c72 leap seconds
 │   ├── units/si_units.hpp
 │   └── validation/            # bounded strict json parser
 ├── docs/
@@ -55,6 +56,7 @@ warpcad/
 │   ├── PHYSICS-CONVENTIONS.md
 │   ├── ROADMAP.md
 │   └── SPEC-v0.1.md
+├── environment/               # de440 celestial bodies, ephemeris provenance, offline providers
 ├── physics/
 │   ├── dynamics/              # state7, rigid-body augmented state, conservation tags, orbital elements
 │   ├── gravity/               # point-mass central gravity
