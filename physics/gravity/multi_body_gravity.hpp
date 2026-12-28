@@ -176,6 +176,10 @@ inline MultiBodyGravityResult third_body_perturbation_battin(const math::Vec3& r
         return {false, MultiBodyGravityStatus::ImpactOrSingularity, {}, body_j.id,
                 "impact or singularity with body: " + body_j.id};
     }
+    // tidal perturbation is zero iff r_sc == 0 (v -> v/||v||^3 is injective on r^3 \ {0})
+    if (r_sc_m.x == 0.0 && r_sc_m.y == 0.0 && r_sc_m.z == 0.0) {
+        return {true, MultiBodyGravityStatus::Ok, {0.0, 0.0, 0.0}, {}, {}};
+    }
 
     // unit-scale vectors before computing q to prevent ||r_cj||^2 overflow
     const math::Vec3 u_cj = r_cj_m / r_cj_norm;
@@ -199,7 +203,9 @@ inline MultiBodyGravityResult third_body_perturbation_battin(const math::Vec3& r
                 "non-finite battin bracket norm for body: " + body_j.id};
     }
     if (b_norm == 0.0) {
-        return {true, MultiBodyGravityStatus::Ok, {0.0, 0.0, 0.0}, {}, {}};
+        // r_sc != 0 here, so zero bracket norm indicates numerical underflow
+        return {false, MultiBodyGravityStatus::NumericalError, {}, {},
+                "battin bracket underflowed to zero for nonzero r_sc on body: " + body_j.id};
     }
 
     double mag = 0.0;

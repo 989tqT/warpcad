@@ -36,10 +36,18 @@ void expect_rel_near(double actual, double expected, double rel_tol, const char*
         std::cerr << "FAIL [" << label << "]: non-finite actual=" << actual
                   << " expected=" << expected << "\n";
         ++g_failures;
+        return;
     }
-    const double denom = std::max(std::abs(expected), 1e-300);
-    const double rel = std::abs(actual - expected) / denom;
-    if (rel > rel_tol) {
+    if (expected == 0.0) {
+        if (std::abs(actual) > rel_tol) {
+            std::cerr << "FAIL [" << label << "]: got " << actual << ", expected 0 (abs_tol="
+                      << rel_tol << ")\n";
+            ++g_failures;
+        }
+        return;
+    }
+    const double rel = std::abs(actual / expected - 1.0);
+    if (!std::isfinite(rel) || rel > rel_tol) {
         std::cerr << "FAIL [" << label << "]: got " << actual << ", expected " << expected
                   << " (rel_err=" << rel << ", rel_tol=" << rel_tol << ")\n";
         ++g_failures;
@@ -219,6 +227,14 @@ void test_vector_3c_and_multi_ratio_battin_vs_cowell() {
         {1.0e220, 0.0, 0.0}, {1.0e200, 0.0, 0.0}, super_distant);
     expect_true(!b_true_uf.ok && b_true_uf.status == phys::MultiBodyGravityStatus::NumericalError,
                 "battin true subnormal underflow fails closed with NumericalError");
+
+    // nonzero r_sc with r_sc / r_cj underflowing to zero must fail closed (never Ok zero)
+    const auto huge_mu = env::custom_body("huge_mu", "Huge Mu", 1.0e308, 1.0);
+    const auto b_zero_bracket = phys::third_body_perturbation_battin(
+        {4.9406564584124654e-324, 0.0, 0.0}, {1.0e100, 0.0, 0.0}, huge_mu);
+    expect_true(!b_zero_bracket.ok &&
+                    b_zero_bracket.status == phys::MultiBodyGravityStatus::NumericalError,
+                "battin underflowed zero bracket fails closed with NumericalError");
 }
 
 void test_vector_3e_impact_and_domain_guards() {
