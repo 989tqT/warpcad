@@ -201,6 +201,24 @@ void test_vector_3c_and_multi_ratio_battin_vs_cowell() {
     expect_true(b_ext.ok, "battin 1e160 m ok");
     expect_rel_near(b_ext.acceleration_m_s2.x, 2.0304050607080847e-302, 1e-14,
                     "battin 1e160 m nonzero exact");
+
+    // extreme-ratio battin regression: mu/d^2 (~1e-420) underflows alone, while
+    // ||bracket_hat|| (~1e100) yields representable subnormal -1.0e-320 m/s^2
+    const auto b_sub = phys::third_body_perturbation_battin(
+        {1.0e220, 0.0, 0.0}, {1.0e170, 0.0, 0.0}, super_distant);
+    expect_true(b_sub.ok && b_sub.acceleration_m_s2.x != 0.0, "battin subnormal 1e-320 nonzero");
+    expect_rel_near(b_sub.acceleration_m_s2.x, -9.9998886718268301e-321, 1e-15,
+                    "battin subnormal exact");
+
+    // overflowing q (1e104) and unrepresentable subnormal underflow (< 5e-324) fail closed
+    const auto b_q_ovf = phys::third_body_perturbation_battin(
+        {1.0e222, 0.0, 0.0}, {1.0e170, 0.0, 0.0}, super_distant);
+    expect_true(!b_q_ovf.ok && b_q_ovf.status == phys::MultiBodyGravityStatus::NumericalError,
+                "battin q^3 overflow fails closed with NumericalError");
+    const auto b_true_uf = phys::third_body_perturbation_battin(
+        {1.0e220, 0.0, 0.0}, {1.0e200, 0.0, 0.0}, super_distant);
+    expect_true(!b_true_uf.ok && b_true_uf.status == phys::MultiBodyGravityStatus::NumericalError,
+                "battin true subnormal underflow fails closed with NumericalError");
 }
 
 void test_vector_3e_impact_and_domain_guards() {

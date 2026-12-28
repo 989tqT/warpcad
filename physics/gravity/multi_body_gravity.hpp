@@ -54,13 +54,23 @@ inline double safe_norm(const math::Vec3& v) {
     return std::hypot(v.x, v.y, v.z);
 }
 
-// compute mu / r^2 via sequential division to avoid r^2/r^3 overflow or premature r^-3 underflow
-inline bool safe_mu_over_r2(double mu, double r, double& out_mag) {
-    if (!std::isfinite(mu) || mu < 0.0 || !std::isfinite(r) || r <= 0.0) {
+// exponent-balanced computation of (mu * scale) / r^2 using frexp/ldexp
+// preserves representable normal/subnormal results and fails closed on overflow or true underflow
+inline bool safe_scaled_mu_over_r2(double mu, double scale, double r, double& out_mag) {
+    if (!std::isfinite(mu) || mu <= 0.0 || !std::isfinite(scale) || scale <= 0.0 ||
+        !std::isfinite(r) || r <= 0.0) {
         return false;
     }
-    const double mag = (mu / r) / r;
-    if (!std::isfinite(mag)) {
+    int e_mu = 0;
+    int e_s = 0;
+    int e_r = 0;
+    const double m_mu = std::frexp(mu, &e_mu);
+    const double m_s = std::frexp(scale, &e_s);
+    const double m_r = std::frexp(r, &e_r);
+    const double m_res = (m_mu * m_s) / (m_r * m_r);
+    const int e_res = e_mu + e_s - 2 * e_r;
+    const double mag = std::ldexp(m_res, e_res);
+    if (!std::isfinite(mag) || mag <= 0.0) {
         return false;
     }
     out_mag = mag;
@@ -177,16 +187,29 @@ inline MultiBodyGravityResult third_body_perturbation_battin(const math::Vec3& r
                 "invalid battin f(q) domain for body: " + body_j.id};
     }
 
-    double mag = 0.0;
-    if (!detail::safe_mu_over_r2(body_j.mu_m3_s2, dist_j, mag)) {
+    // normalize bracket_hat before exponent-balanced scaling to avoid premature mag underflow
+    const math::Vec3 bracket_hat = r_sc_m / dist_j + (r_cj_m / dist_j) * fq.value;
+    if (!bracket_hat.is_finite()) {
         return {false, MultiBodyGravityStatus::NumericalError, {}, {},
-                "invalid gravitational scale for body: " + body_j.id};
+                "non-finite battin bracket vector for body: " + body_j.id};
+    }
+    const double b_norm = detail::safe_norm(bracket_hat);
+    if (!std::isfinite(b_norm)) {
+        return {false, MultiBodyGravityStatus::NumericalError, {}, {},
+                "non-finite battin bracket norm for body: " + body_j.id};
+    }
+    if (b_norm == 0.0) {
+        return {true, MultiBodyGravityStatus::Ok, {0.0, 0.0, 0.0}, {}, {}};
     }
 
-    // divide vectors by dist_j before applying mu / dist_j^2 to avoid r^-3 underflow
-    const math::Vec3 bracket_hat = r_sc_m / dist_j + (r_cj_m / dist_j) * fq.value;
-    const math::Vec3 accel = bracket_hat * (-mag);
-    if (!bracket_hat.is_finite() || !accel.is_finite()) {
+    double mag = 0.0;
+    if (!detail::safe_scaled_mu_over_r2(body_j.mu_m3_s2, b_norm, dist_j, mag)) {
+        return {false, MultiBodyGravityStatus::NumericalError, {}, {},
+                "battin acceleration overflow or unrepresentable underflow for body: " + body_j.id};
+    }
+
+    const math::Vec3 accel = (bracket_hat / b_norm) * (-mag);
+    if (!accel.is_finite()) {
         return {false, MultiBodyGravityStatus::NumericalError, {}, {},
                 "non-finite battin acceleration for body: " + body_j.id};
     }
@@ -235,9 +258,10 @@ inline MultiBodyGravityResult direct_barycentric_gravity(const math::Vec3& r_i_m
         }
 
         double mag = 0.0;
-        if (!detail::safe_mu_over_r2(body.spec.mu_m3_s2, dist, mag)) {
+        if (!detail::safe_scaled_mu_over_r2(body.spec.mu_m3_s2, 1.0, dist, mag)) {
             return {false, MultiBodyGravityStatus::NumericalError, {}, {},
-                    "invalid gravitational scale for body: " + body.spec.id};
+                    "gravitational acceleration overflow or unrepresentable underflow for body: " +
+                        body.spec.id};
         }
         total_a += (d / dist) * (-mag);
         if (!total_a.is_finite()) {
@@ -300,9 +324,9 @@ inline MultiBodyGravityResult central_body_relative_gravity_battin(
                                             dist_c, central.spec.min_radius_m, central.spec.id);
         } else {
             double mag_c = 0.0;
-            if (!detail::safe_mu_over_r2(central.spec.mu_m3_s2, dist_c, mag_c)) {
+            if (!detail::safe_scaled_mu_over_r2(central.spec.mu_m3_s2, 1.0, dist_c, mag_c)) {
                 return {false, MultiBodyGravityStatus::NumericalError, {}, {},
-                        "invalid gravitational scale for central body"};
+                        "central body acceleration overflow or unrepresentable underflow"};
             }
             total_a = (r_sc_m / dist_c) * (-mag_c);
             if (!total_a.is_finite()) {
