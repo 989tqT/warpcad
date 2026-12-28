@@ -200,6 +200,8 @@ void test_prescribed_dynamic_earth_moon_and_errors() {
                     !hit_runner.snapshot().derived_telemetry_valid &&
                     hit_runner.snapshot().acceleration_m_s2.norm() == 0.0,
                 "prescribed initial impact reports moon id and invalidates derived telemetry");
+    expect_near(tm::SplitEpoch::diff_seconds(hit_runner.snapshot().epoch_tdb.raw, epoch.raw),
+                0.0, 0.0, "prescribed initial impact snapshot keeps configured epoch_tdb0");
     expect_true(hit_runner.run_until(10.0) == sim::SimStatus::ImpactOrSingularity,
                 "prescribed impact stays aborted");
 
@@ -223,6 +225,9 @@ void test_prescribed_dynamic_earth_moon_and_errors() {
                     cap_snap.state.position().x != 7.0e6 &&
                     cap_snap.derived_telemetry_valid,
                 "prescribed failure snapshot exposes last accepted state, time, and valid telemetry");
+    expect_near(tm::SplitEpoch::diff_seconds(cap_snap.epoch_tdb.raw, epoch.raw),
+                cap_snap.time_s, 1e-12,
+                "prescribed failure snapshot epoch_tdb matches time_s");
     // independently recompute accel, P, L, specific/total energy at cap_snap state
     const Vec3 p_r = cap_snap.state.position();
     const Vec3 p_v = cap_snap.state.velocity();

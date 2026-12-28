@@ -110,12 +110,7 @@ public:
                 h_hint_s_ = res.next_h_s;
                 snap_.time_s = t_s_;
                 snap_.state = y_;
-                try {
-                    snap_.epoch_tdb = time::TdbEpoch::from_split(
-                        cfg_.epoch_tdb0.raw.day_index, cfg_.epoch_tdb0.raw.seconds_of_day + t_s_);
-                } catch (const std::exception&) {
-                    // keep previous epoch if t_s_ cannot be represented
-                }
+                sync_snapshot_epoch();
                 PrescribedMultiBodySnapshot derived{};
                 SimStatus d_fail = SimStatus::NumericalError;
                 std::string d_impact;
@@ -181,6 +176,7 @@ private:
             snap_.error = "epoch_tdb0 must be canonical normalized tdb epoch";
             return;
         }
+        snap_.epoch_tdb = cfg_.epoch_tdb0;
         if (!std::isfinite(cfg_.dry_mass_kg) || cfg_.dry_mass_kg <= 0.0) {
             snap_.error = "dry_mass_kg must be finite and positive";
             return;
@@ -424,6 +420,15 @@ private:
         return true;
     }
 
+    void sync_snapshot_epoch() {
+        try {
+            snap_.epoch_tdb = time::TdbEpoch::from_split(
+                cfg_.epoch_tdb0.raw.day_index, cfg_.epoch_tdb0.raw.seconds_of_day + t_s_);
+        } catch (const std::exception&) {
+            // keep previous epoch if t_s_ cannot be represented
+        }
+    }
+
     bool refresh_telemetry(SimStatus target_status) {
         PrescribedMultiBodySnapshot derived{};
         SimStatus fail_status = SimStatus::NumericalError;
@@ -432,6 +437,7 @@ private:
         if (!try_compute_derived_telemetry(t_s_, y_, derived, fail_status, impact_id, err)) {
             snap_.time_s = t_s_;
             snap_.state = y_;
+            sync_snapshot_epoch();
             clear_derived_telemetry();
             snap_.status = fail_status;
             snap_.impact_body_id = (fail_status == SimStatus::ImpactOrSingularity) ? impact_id : std::string{};
@@ -441,8 +447,7 @@ private:
 
         snap_.status = target_status;
         snap_.time_s = t_s_;
-        snap_.epoch_tdb = time::TdbEpoch::from_split(
-            cfg_.epoch_tdb0.raw.day_index, cfg_.epoch_tdb0.raw.seconds_of_day + t_s_);
+        sync_snapshot_epoch();
         snap_.state = y_;
         apply_derived_telemetry(derived, true);
         snap_.impact_body_id.clear();
