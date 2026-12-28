@@ -79,4 +79,8 @@ if(BUILD_TESTING)
     add_executable(test_multibody_gravity tests/analytical/test_multibody_gravity.cpp)
     target_link_libraries(test_multibody_gravity PRIVATE warpcad_core)
     add_test(NAME analytical_multibody_gravity COMMAND test_multibody_gravity)
+
+    add_executable(test_multibody_runners tests/analytical/test_multibody_runners.cpp)
+    target_link_libraries(test_multibody_runners PRIVATE warpcad_core)
+    add_test(NAME analytical_multibody_runners COMMAND test_multibody_runners)
 endif()
