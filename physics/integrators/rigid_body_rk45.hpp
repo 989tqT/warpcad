@@ -20,6 +20,7 @@ struct RigidBodyRk45Config {
     double h_min_s = 1e-9;
     double h_max_s = 60.0;
     double quat_min_norm = 1e-12;
+    bool enforce_non_negative_tanks = false;
     std::size_t max_rejected_per_step = 64;
     std::size_t max_total_steps = 1000000;
 
@@ -153,38 +154,42 @@ RigidBodyRk45Result rigid_body_rk45_integrate(double t0_s,
         const bool is_final = h >= remaining;
         const double step = is_final ? remaining : h;
 
+        auto stage_ok = [&](const AugmentedState& s) -> bool {
+            return s.is_finite() && (!cfg.enforce_non_negative_tanks || s.has_non_negative_tanks());
+        };
+
         const AugmentedState s2 = y + step * (a21 * k1);
-        if (!s2.is_finite() || !rhs(t + c2 * step, s2, k2) || !k2.is_finite()) {
+        if (!stage_ok(s2) || !rhs(t + c2 * step, s2, k2) || !k2.is_finite()) {
             if (handle_rhs_fail(step)) return out;
             continue;
         }
 
         const AugmentedState s3 = y + step * (a31 * k1 + a32 * k2);
-        if (!s3.is_finite() || !rhs(t + c3 * step, s3, k3) || !k3.is_finite()) {
+        if (!stage_ok(s3) || !rhs(t + c3 * step, s3, k3) || !k3.is_finite()) {
             if (handle_rhs_fail(step)) return out;
             continue;
         }
 
         const AugmentedState s4 = y + step * (a41 * k1 + a42 * k2 + a43 * k3);
-        if (!s4.is_finite() || !rhs(t + c4 * step, s4, k4) || !k4.is_finite()) {
+        if (!stage_ok(s4) || !rhs(t + c4 * step, s4, k4) || !k4.is_finite()) {
             if (handle_rhs_fail(step)) return out;
             continue;
         }
 
         const AugmentedState s5 = y + step * (a51 * k1 + a52 * k2 + a53 * k3 + a54 * k4);
-        if (!s5.is_finite() || !rhs(t + c5 * step, s5, k5) || !k5.is_finite()) {
+        if (!stage_ok(s5) || !rhs(t + c5 * step, s5, k5) || !k5.is_finite()) {
             if (handle_rhs_fail(step)) return out;
             continue;
         }
 
         const AugmentedState s6 = y + step * (a61 * k1 + a62 * k2 + a63 * k3 + a64 * k4 + a65 * k5);
-        if (!s6.is_finite() || !rhs(t + step, s6, k6) || !k6.is_finite()) {
+        if (!stage_ok(s6) || !rhs(t + step, s6, k6) || !k6.is_finite()) {
             if (handle_rhs_fail(step)) return out;
             continue;
         }
 
         AugmentedState y_next = y + step * (b1 * k1 + b3 * k3 + b4 * k4 + b5 * k5 + b6 * k6);
-        if (!y_next.is_finite() || !rhs(t + step, y_next, k7) || !k7.is_finite()) {
+        if (!stage_ok(y_next) || !rhs(t + step, y_next, k7) || !k7.is_finite()) {
             if (handle_rhs_fail(step)) return out;
             continue;
         }

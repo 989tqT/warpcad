@@ -197,11 +197,10 @@ void test_multiple_thrusters_pure_couple_and_failures() {
     }
     expect_true(threw_mismatch, "reject thruster count mismatch");
 
-    // impact detection in coupled runner
+    // impact detection in coupled runner (omit override to use authoritative Mount values)
     RigidBodyScenarioConfig drop;
     drop.central_body = earth_j2000();
     drop.initial_r_cm_i_m = {6500000.0, 0.0, 0.0};
-    drop.thruster_max_thrust_vac_n = {0.0, 0.0};
     RigidBodyRunner drop_runner(asm_sc, drop);
     expect_true(drop_runner.run_until(5000.0) == SimStatus::ImpactOrSingularity,
                 "coupled runner detects surface impact");

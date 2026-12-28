@@ -2,7 +2,7 @@
 
 Desktop engineering workstation for designing spacecraft assemblies and simulating their physical motion in 3D space.
 
-Status: Phase 0 complete + Phase 1 headless C++20 orbital dynamics engine (`warpcad_core`, `physics/`, `simulation/`) implemented with unit, analytical, and numerical convergence tests. No GUI, CAD kernel, or 3D viewport exists yet.
+Status: Phase 0–2 headless C++20 engine implemented (`core/`, `cad/assembly/`, `physics/`, `simulation/`) with 13 unit, analytical, and numerical `CTest` targets. No GUI, CAD kernel, or 3D viewport exists yet.
 
 ## Build & Test (Headless Core)
 

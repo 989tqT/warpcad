@@ -67,4 +67,8 @@ if(BUILD_TESTING)
     add_executable(test_rigid_body_coupled tests/analytical/test_rigid_body_coupled.cpp)
     target_link_libraries(test_rigid_body_coupled PRIVATE warpcad_core)
     add_test(NAME analytical_rigid_body_coupled COMMAND test_rigid_body_coupled)
+
+    add_executable(test_variable_mass_6dof tests/analytical/test_variable_mass_6dof.cpp)
+    target_link_libraries(test_variable_mass_6dof PRIVATE warpcad_core)
+    add_test(NAME analytical_variable_mass_6dof COMMAND test_variable_mass_6dof)
 endif()

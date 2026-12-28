@@ -23,6 +23,8 @@ struct ResolvedThruster {
     math::Vec3 force_dir_in_s{};          // unit vector of force applied on spacecraft in f_s/f_cm
     math::Vec3 lever_arm_in_cm_m{};       // r_t_s - r_cm_s
     math::Vec3 unit_torque_per_n_m{};     // lever_arm_in_cm_m cross force_dir_in_s (n*m per n)
+    double max_thrust_vac_n = 0.0;        // authoritative value from thruster mount
+    double isp_vac_s = 0.0;               // authoritative value from thruster mount
     std::size_t linked_tank_index = ThrusterMount::kNoTank;
 };
 
@@ -97,6 +99,68 @@ public:
         return s_from_local_[it->second];
     }
 
+    const TankSpec& tank_spec_at(std::size_t index) const {
+        if (index >= tank_node_indices_.size()) {
+            throw std::out_of_range("tank index out of range");
+        }
+        return *nodes_[tank_node_indices_[index]].tank;
+    }
+
+    // analytical com velocity in f_s from per-tank masses and signed mass derivatives (m_dot <= 0)
+    // avoids finite differences for moving axial_settled centroids
+    math::Vec3 evaluate_com_velocity_in_s(const std::vector<double>& tank_propellant_masses_kg,
+                                          const std::vector<double>& tank_mass_dot_kg_s,
+                                          const AssemblyMassState& mass_state) const {
+        const std::size_t nt = tank_node_indices_.size();
+        if (tank_propellant_masses_kg.size() != nt || tank_mass_dot_kg_s.size() != nt) {
+            throw std::invalid_argument("tank mass or flow array size mismatch");
+        }
+        if (!std::isfinite(mass_state.total_mass_kg) || mass_state.total_mass_kg <= 0.0 ||
+            !mass_state.com_in_s_m.is_finite()) {
+            throw std::domain_error("invalid AssemblyMassState for com derivative");
+        }
+
+        math::Vec3 accum{};
+        for (std::size_t t = 0; t < nt; ++t) {
+            const std::size_t node_idx = tank_node_indices_[t];
+            const TankSpec& spec = *nodes_[node_idx].tank;
+            const double m_i = tank_propellant_masses_kg[t];
+            const double m_dot_i = tank_mass_dot_kg_s[t];
+            if (!std::isfinite(m_i) || m_i < 0.0 || m_i > spec.full_propellant_mass_kg ||
+                !std::isfinite(m_dot_i)) {
+                throw std::domain_error("invalid tank mass or flow rate in com derivative");
+            }
+            if (m_i == 0.0 && m_dot_i == 0.0) {
+                continue;
+            }
+            const physics::MassProperties fluid = spec.evaluate_fluid(m_i);
+            const auto& xf = s_from_local_[node_idx];
+            const math::Vec3 r_i_s = xf.apply_point(fluid.com_m);
+
+            math::Vec3 r_dot_local{};
+            switch (spec.distribution) {
+                case TankDistributionModel::FixedCentroidLumped:
+                    r_dot_local = {};
+                    break;
+                case TankDistributionModel::AxialSettled:
+                    // z_i = -l/2 + (m_i * l) / (2 * m_full) => z_dot_i = (l / (2 * m_full)) * m_dot_i
+                    r_dot_local = {0.0, 0.0,
+                                   (spec.length_m / (2.0 * spec.full_propellant_mass_kg)) * m_dot_i};
+                    break;
+            }
+            const math::Vec3 r_dot_s = xf.apply_vector(r_dot_local);
+            accum += (r_i_s - mass_state.com_in_s_m) * m_dot_i + r_dot_s * m_i;
+            if (!accum.is_finite()) {
+                throw std::overflow_error("com derivative accumulation overflow");
+            }
+        }
+        const math::Vec3 com_dot = accum / mass_state.total_mass_kg;
+        if (!com_dot.is_finite()) {
+            throw std::overflow_error("com derivative result non-finite");
+        }
+        return com_dot;
+    }
+
     // evaluate total mass, com, inertia about com, and lever arms for supplied per-tank masses
     AssemblyMassState evaluate(const std::vector<double>& tank_propellant_masses_kg) const {
         if (tank_propellant_masses_kg.size() != tank_node_indices_.size()) {
@@ -160,6 +224,8 @@ public:
                 dir_s,
                 arm,
                 unit_tau,
+                th.max_thrust_vac_n,
+                th.isp_vac_s,
                 th.linked_tank_index,
             });
         }

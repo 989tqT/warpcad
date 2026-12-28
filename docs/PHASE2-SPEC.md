@@ -96,6 +96,9 @@ $$\dot m_i = -\sum_{k \in \text{engines}(i)} \frac{\|\vec F_{k,B}\|}{I_{\mathrm{
 Independent tank depletion event detection:
 - For each tank $i$ with $\dot m_i < 0$, compute `dt_dep_i = m_i / (-m_dot_i)`.
 - Runner splits integration at `min(dt_dep_i)` across all active tanks, sets that tank's `m_i = 0.0` at the exact event boundary, marks connected engine(s) flameout, and starts a fresh smooth RK45 segment. Unclipped negative `m_i` aborts with `SimStatus::NumericalError`.
+- Authoritative propulsion ownership: `cad::ThrusterMount` owns `max_thrust_vac_n`, `isp_vac_s`, and `linked_tank_index` (propagated into `ResolvedThruster`). Optional scenario `thruster_max_thrust_vac_n` overrides are rejected unless matching the authoritative mount value.
+- One-sided depletion event semantics: integrate the pre-depletion smooth segment `[t, t_dep]` using left-limit tank flow, validate non-negative `m_i >= 0` at every RK45 trial stage (`enforce_non_negative_tanks = true`), set depleted tank(s) to exact `0.0` at the event boundary, and start a fresh segment with connected engine(s) flamed out.
+- Analytical moving-CoM derivative for `axial_settled` tanks ($\dot z_i = \frac{L_i}{2 m_{i,\mathrm{full}}}\dot m_i$, no finite differences) feeds `reconstruct_structural_datum()`.
 
 ### 3.4 Rotational Dynamics Modes (Explicitly Separated)
 
@@ -179,7 +182,7 @@ Reference values for Vectors A–C cross-verified in parallel with **Wolfram Clo
 ### Vector D — Coupled 6-DOF Asymmetric Tumble + Free-Fall Orbit (`constant_inertia`)
 
 - `I = diag(100, 200, 300) kg·m²`, `ω_0 = (0.3, 0.2, 0.5) rad/s` in Earth LEO circular orbit (`r = 6778137 m`), zero thrust.
-- Verify simultaneous conservation of orbital `ε`, orbital `h`, spin `T_rot`, and inertial spin vector `L_I` (`<= 1e-9` relative over 1 orbit at `rtol = 1e-11`).
+- Verify simultaneous conservation of orbital `ε`, orbital `h`, spin `T_rot`, and inertial spin vector `L_I` (`<= 1e-9` relative over 1 orbit at `rtol = 1e-12`).
 
 ### Vector E — Two Independently Draining Asymmetric Tanks (`quasi_static_inertia`)
 
