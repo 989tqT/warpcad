@@ -85,18 +85,36 @@ void test_static_two_center_energy_and_convergence() {
     expect_true(de_11 <= 1e-10, "static two-center energy conserved <= 1e-10");
     expect_true(de_9 < de_7 && de_11 < de_9, "static two-center energy drift decreases with rtol");
 
-    // non-empty central_body_id is non-inertial -> energy must be DiagnosticOnly
-    sim::PrescribedMultiBodyConfig non_inertial_cfg;
-    non_inertial_cfg.epoch_tdb0 = epoch;
-    non_inertial_cfg.initial_state = {0.0, 1.5e7, 0.0, 2200.0, 0.0, 0.0, 0.0};
-    non_inertial_cfg.bodies = {m1, m2};
-    non_inertial_cfg.ephemeris = &sp;
-    non_inertial_cfg.bodies_are_static = true;
-    non_inertial_cfg.central_body_id = "m1";
-    sim::PrescribedMultiBodyRunner ni_runner(non_inertial_cfg);
-    expect_true(ni_runner.snapshot().conservation.total_mechanical_energy ==
+    // non-origin static central body: battin mode must match direct barycentric f_i trajectory
+    sim::PrescribedMultiBodyConfig direct_cfg;
+    direct_cfg.epoch_tdb0 = epoch;
+    direct_cfg.initial_state = {0.0, 1.5e7, 0.0, 2200.0, 0.0, 1200.0, 0.0};
+    direct_cfg.bodies = {m1, m2};
+    direct_cfg.ephemeris = &sp;
+    direct_cfg.bodies_are_static = true;
+    direct_cfg.rk45.rtol = 1e-11;
+    direct_cfg.rk45.h_initial_s = 10.0;
+    direct_cfg.rk45.h_max_s = 300.0;
+
+    sim::PrescribedMultiBodyConfig battin_cfg = direct_cfg;
+    battin_cfg.central_body_id = "m1"; // m1 sits at (-2e7, 0, 0), not origin
+
+    sim::PrescribedMultiBodyRunner d_runner(direct_cfg);
+    sim::PrescribedMultiBodyRunner b_runner(battin_cfg);
+    expect_true(b_runner.snapshot().conservation.total_mechanical_energy ==
                     phys::ConservationTag::DiagnosticOnly,
                 "central-body relative static energy tagged DiagnosticOnly");
+    expect_true(d_runner.run_until(5000.0) == sim::SimStatus::Completed &&
+                    b_runner.run_until(5000.0) == sim::SimStatus::Completed,
+                "non-origin static direct vs battin completed");
+    const auto d_s0 = d_runner.snapshot();
+    const auto b_s0 = b_runner.snapshot();
+    expect_near((b_s0.acceleration_m_s2 - d_s0.acceleration_m_s2).norm(), 0.0, 1e-14,
+                "non-origin static battin accel matches direct barycentric");
+    expect_near((b_s0.state.position() - d_s0.state.position()).norm(), 0.0, 1e-3,
+                "non-origin static battin trajectory matches direct barycentric");
+    expect_near((b_s0.state.velocity() - d_s0.state.velocity()).norm(), 0.0, 1e-6,
+                "non-origin static battin velocity matches direct barycentric");
 }
 
 void test_prescribed_dynamic_earth_moon_and_errors() {
@@ -104,22 +122,29 @@ void test_prescribed_dynamic_earth_moon_and_errors() {
     const auto moon = env::moon_de440();
     const double d_em = 384400000.0;
     const double mu_tot = earth.mu_m3_s2 + moon.mu_m3_s2;
+    const double mu_star = moon.mu_m3_s2 / mu_tot;
+    const double r_e_bary = mu_star * d_em;
+    const double r_m_bary = (1.0 - mu_star) * d_em;
+    const double mu_e_eff = (moon.mu_m3_s2 * moon.mu_m3_s2 * moon.mu_m3_s2) / (mu_tot * mu_tot);
+    const double mu_m_eff = (earth.mu_m3_s2 * earth.mu_m3_s2 * earth.mu_m3_s2) / (mu_tot * mu_tot);
+    const double omega_em = std::sqrt(mu_tot / (d_em * d_em * d_em));
     const tm::TdbEpoch epoch = tm::utc_to_tdb(tm::make_utc(2026, 1, 1, 0, 0, 0.0));
 
+    // exact barycentric earth-moon circular orbits sharing omega_em
     env::EphemerisProvenance prov{"analytic_kepler_v1", "1.0", "", "F_I", tm::TimeScale::Tdb, "m, m/s", false};
     env::KeplerEphemerisProvider em_kep(prov, {
-        {"earth", {mu_tot, 1.0e3, 0.0, 0.0, 0.0, 0.0, warpcad::units::kPi, epoch}},
-        {"moon",  {mu_tot, d_em,  0.0, 0.0, 0.0, 0.0, 0.0, epoch}},
+        {"earth", {mu_e_eff, r_e_bary, 0.0, 0.0, 0.0, 0.0, warpcad::units::kPi, epoch}},
+        {"moon",  {mu_m_eff, r_m_bary, 0.0, 0.0, 0.0, 0.0, 0.0, epoch}},
     }, 100.0);
 
     sim::PrescribedMultiBodyConfig cfg;
     cfg.epoch_tdb0 = epoch;
     cfg.dry_mass_kg = 1000.0;
-    cfg.initial_state = {7.0e6, 0.0, 0.0, 0.0, 7500.0, 0.0, 0.0};
+    cfg.initial_state = {-r_e_bary + 7.0e6, 0.0, 0.0, 0.0, -omega_em * r_e_bary + 7500.0, 0.0, 0.0};
     cfg.bodies = {earth, moon};
     cfg.ephemeris = &em_kep;
     cfg.bodies_are_static = false;
-    cfg.rk45.rtol = 1e-9;
+    cfg.rk45.rtol = 1e-11;
     cfg.rk45.h_initial_s = 10.0;
     cfg.rk45.h_max_s = 120.0;
 
@@ -135,6 +160,20 @@ void test_prescribed_dynamic_earth_moon_and_errors() {
                 "prescribed dynamic L strictly DiagnosticOnly");
     expect_true(snap.ephemeris_provenance.source == "analytic_kepler_v1",
                 "prescribed snapshot carries ephemeris provenance");
+
+    // moving central body (earth displaced from origin): battin mode must match direct f_i
+    sim::PrescribedMultiBodyConfig moving_battin_cfg = cfg;
+    moving_battin_cfg.central_body_id = "earth";
+    sim::PrescribedMultiBodyRunner mb_runner(moving_battin_cfg);
+    expect_true(mb_runner.run_until(3600.0) == sim::SimStatus::Completed,
+                "moving central-body battin completed");
+    const auto mb_snap = mb_runner.snapshot();
+    expect_near((mb_snap.acceleration_m_s2 - snap.acceleration_m_s2).norm(), 0.0, 1e-12,
+                "moving central-body battin accel matches direct barycentric");
+    expect_near((mb_snap.state.position() - snap.state.position()).norm(), 0.0, 1e-2,
+                "moving central-body battin trajectory matches direct barycentric");
+    expect_near((mb_snap.state.velocity() - snap.state.velocity()).norm(), 0.0, 1e-5,
+                "moving central-body battin velocity matches direct barycentric");
 
     // lying bodies_are_static=true with moving ephemeris must fail closed
     sim::PrescribedMultiBodyConfig lie_cfg = cfg;
@@ -168,6 +207,19 @@ void test_prescribed_dynamic_earth_moon_and_errors() {
     sim::PrescribedMultiBodyRunner bad_runner(bad_cfg);
     expect_true(bad_runner.snapshot().status == sim::SimStatus::InvalidConfig,
                 "null ephemeris fails InvalidConfig");
+
+    // mid-trajectory max-steps failure must expose last accepted time/state (not t0)
+    sim::PrescribedMultiBodyConfig cap_cfg = hit_cfg;
+    cap_cfg.initial_state = {7.0e6, 0.0, 0.0, 0.0, 7500.0, 0.0, 0.0};
+    cap_cfg.rk45.max_total_steps = 2;
+    cap_cfg.rk45.h_initial_s = 10.0;
+    sim::PrescribedMultiBodyRunner cap_runner(cap_cfg);
+    expect_true(cap_runner.run_until(3600.0) == sim::SimStatus::MaxStepsExceeded,
+                "prescribed max_total_steps aborts cleanly");
+    const auto cap_snap = cap_runner.snapshot();
+    expect_true(cap_snap.accepted_steps == 2 && cap_snap.time_s > 0.0 &&
+                    cap_snap.state.position().x != 7.0e6,
+                "prescribed failure snapshot exposes last accepted state and time");
 }
 
 void test_vector_3f_closed_mutual_earth_moon() {
@@ -318,6 +370,19 @@ void test_closed_three_body_and_guards() {
     nan_cfg.bodies[0].position_i_m.x = std::numeric_limits<double>::quiet_NaN();
     expect_true(sim::ClosedNBodyRunner(nan_cfg).snapshot().status == sim::SimStatus::NumericalError,
                 "non-finite body state rejected as NumericalError");
+
+    // closed mid-trajectory failure exposes last accepted time/state (not t0)
+    sim::ClosedNBodyConfig cap_closed = cfg;
+    cap_closed.rk45.max_total_steps = 2;
+    cap_closed.rk45.h_initial_s = 60.0;
+    sim::ClosedNBodyRunner cap_closed_runner(cap_closed);
+    const Vec3 r_m0 = cap_closed_runner.snapshot().bodies[1].position_i_m;
+    expect_true(cap_closed_runner.run_rk4(86400.0, 60.0) == sim::SimStatus::MaxStepsExceeded,
+                "closed rk4 max_total_steps aborts cleanly");
+    const auto cc_snap = cap_closed_runner.snapshot();
+    expect_true(cc_snap.accepted_steps == 2 && cc_snap.time_s > 0.0 &&
+                    (cc_snap.bodies[1].position_i_m - r_m0).norm() > 0.0,
+                "closed failure snapshot exposes last accepted state and time");
 }
 
 } // namespace

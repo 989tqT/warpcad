@@ -103,6 +103,27 @@ public:
         snap_.rejected_steps += res.rejected_steps;
 
         if (res.status != physics::IntegratorStatus::Ok) {
+            if (std::isfinite(res.t_s) && res.state.is_finite()) {
+                t_s_ = res.t_s;
+                y_ = res.state;
+                h_hint_s_ = res.next_h_s;
+                snap_.time_s = t_s_;
+                snap_.state = y_;
+                const double m = y_.total_mass(cfg_.dry_mass_kg);
+                if (std::isfinite(m) && m > 0.0) {
+                    const math::Vec3 r = y_.position();
+                    const math::Vec3 v = y_.velocity();
+                    snap_.total_mass_kg = m;
+                    snap_.linear_momentum_kg_m_s = v * m;
+                    snap_.angular_momentum_kg_m2_s = r.cross(v * m);
+                }
+                try {
+                    snap_.epoch_tdb = time::TdbEpoch::from_split(
+                        cfg_.epoch_tdb0.raw.day_index, cfg_.epoch_tdb0.raw.seconds_of_day + t_s_);
+                } catch (const std::exception&) {
+                    // keep previous epoch if t_s_ cannot be represented
+                }
+            }
             if (res.status == physics::IntegratorStatus::StepSizeUnderflow) {
                 snap_.status = SimStatus::StepSizeUnderflow;
                 snap_.error = "rk45 step size underflow";
@@ -251,7 +272,7 @@ private:
 
     physics::MultiBodyGravityResult evaluate_gravity_at(
         double t_s,
-        const math::Vec3& r_m,
+        const math::Vec3& r_i_m,
         std::vector<physics::ActiveBodyState>& scratch_bodies,
         SimStatus& fail_status,
         std::string& impact_id_out,
@@ -259,10 +280,68 @@ private:
         if (!query_bodies_at(t_s, scratch_bodies, fail_status, error_out)) {
             return {false, physics::MultiBodyGravityStatus::NumericalError, {}, {}, error_out};
         }
-        const auto grav = cfg_.central_body_id.empty()
-                              ? physics::direct_barycentric_gravity(r_m, scratch_bodies)
-                              : physics::central_body_relative_gravity_battin(
-                                    r_m, cfg_.central_body_id, scratch_bodies);
+        physics::MultiBodyGravityResult grav{};
+        if (cfg_.central_body_id.empty()) {
+            grav = physics::direct_barycentric_gravity(r_i_m, scratch_bodies);
+        } else {
+            // shift f_i position into central-body-relative coordinates, then restore a_c_i
+            std::size_t central_idx = scratch_bodies.size();
+            for (std::size_t i = 0; i < scratch_bodies.size(); ++i) {
+                if (scratch_bodies[i].spec.id == cfg_.central_body_id) {
+                    central_idx = i;
+                    break;
+                }
+            }
+            if (central_idx == scratch_bodies.size()) {
+                fail_status = SimStatus::InvalidConfig;
+                error_out = "central_body_id not found in active bodies";
+                return {false, physics::MultiBodyGravityStatus::InvalidInput, {}, {}, error_out};
+            }
+            const math::Vec3 r_c = scratch_bodies[central_idx].position_i_m;
+            const math::Vec3 r_sc = r_i_m - r_c;
+            if (!r_sc.is_finite()) {
+                fail_status = SimStatus::NumericalError;
+                error_out = "non-finite central-relative spacecraft position";
+                return {false, physics::MultiBodyGravityStatus::NumericalError, {}, {}, error_out};
+            }
+            const auto grav_rel = physics::central_body_relative_gravity_battin(
+                r_sc, cfg_.central_body_id, scratch_bodies);
+            if (!grav_rel.ok) {
+                grav = grav_rel;
+            } else {
+                // inertial acceleration of central body due to all other active bodies j != c
+                math::Vec3 a_c_i{0.0, 0.0, 0.0};
+                bool ac_ok = true;
+                for (std::size_t j = 0; j < scratch_bodies.size(); ++j) {
+                    if (j == central_idx || scratch_bodies[j].spec.mu_m3_s2 == 0.0) {
+                        continue;
+                    }
+                    const math::Vec3 d_cj = r_c - scratch_bodies[j].position_i_m;
+                    const double dist_cj = physics::detail::safe_norm(d_cj);
+                    double mag_cj = 0.0;
+                    if (!d_cj.is_finite() || !std::isfinite(dist_cj) || dist_cj <= 0.0 ||
+                        !physics::detail::safe_scaled_mu_over_r2(
+                            scratch_bodies[j].spec.mu_m3_s2, 1.0, dist_cj, mag_cj)) {
+                        ac_ok = false;
+                        fail_status = SimStatus::NumericalError;
+                        error_out = "failed evaluating central body inertial acceleration";
+                        grav = {false, physics::MultiBodyGravityStatus::NumericalError, {}, {}, error_out};
+                        break;
+                    }
+                    a_c_i += (d_cj / dist_cj) * (-mag_cj);
+                }
+                if (ac_ok) {
+                    const math::Vec3 a_sc_i = grav_rel.acceleration_m_s2 + a_c_i;
+                    if (!a_c_i.is_finite() || !a_sc_i.is_finite()) {
+                        fail_status = SimStatus::NumericalError;
+                        error_out = "non-finite restored inertial acceleration";
+                        grav = {false, physics::MultiBodyGravityStatus::NumericalError, {}, {}, error_out};
+                    } else {
+                        grav = {true, physics::MultiBodyGravityStatus::Ok, a_sc_i, {}, {}};
+                    }
+                }
+            }
+        }
         if (!grav.ok) {
             if (grav.status == physics::MultiBodyGravityStatus::ImpactOrSingularity) {
                 fail_status = SimStatus::ImpactOrSingularity;

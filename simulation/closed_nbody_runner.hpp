@@ -99,9 +99,7 @@ public:
 
         while (t_s_ < t_end_s) {
             if (snap_.accepted_steps >= cfg_.rk45.max_total_steps) {
-                snap_.status = SimStatus::MaxStepsExceeded;
-                snap_.error = "rk4 max total steps exceeded";
-                return snap_.status;
+                return abort_run(SimStatus::MaxStepsExceeded, {}, "rk4 max total steps exceeded");
             }
             const double remaining = t_end_s - t_s_;
             const bool is_final = dt_s >= remaining;
@@ -292,6 +290,25 @@ private:
     }
 
     SimStatus abort_run(SimStatus st, const std::string& impact_id, const std::string& err) {
+        // preserve last accepted internal positions, velocities, and time on failure
+        const std::size_t n_b = body_count();
+        const std::size_t expected = 6 * (n_b + (has_sc() ? 1 : 0));
+        if (state_.size() == expected && n_b > 0) {
+            snap_.time_s = t_s_;
+            snap_.bodies.resize(n_b);
+            for (std::size_t i = 0; i < n_b; ++i) {
+                snap_.bodies[i].spec = bodies_[i].spec;
+                snap_.bodies[i].mass_kg = bodies_[i].mass_kg;
+                snap_.bodies[i].position_i_m = get_pos(state_, 6 * i);
+                snap_.bodies[i].velocity_i_m_s = get_vel(state_, 6 * i);
+            }
+            if (has_sc()) {
+                snap_.has_spacecraft = true;
+                snap_.spacecraft_mass_kg = cfg_.spacecraft.mass_kg;
+                snap_.spacecraft_position_i_m = get_pos(state_, sc_offset());
+                snap_.spacecraft_velocity_i_m_s = get_vel(state_, sc_offset());
+            }
+        }
         snap_.status = st;
         snap_.impact_body_id = (st == SimStatus::ImpactOrSingularity) ? impact_id : std::string{};
         snap_.error = err;
