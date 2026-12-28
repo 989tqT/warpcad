@@ -1,0 +1,415 @@
+#pragma once
+
+#include "core/math/vec3.hpp"
+#include "environment/celestial_body.hpp"
+
+#include <cmath>
+#include <cstddef>
+#include <limits>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace warpcad::physics {
+
+struct ActiveBodyState {
+    environment::CelestialBodySpec spec{};
+    math::Vec3 position_i_m{};
+};
+
+enum class MultiBodyGravityStatus {
+    Ok,
+    ImpactOrSingularity,
+    NumericalError,
+    InvalidInput,
+};
+
+struct MultiBodyGravityResult {
+    bool ok = false;
+    MultiBodyGravityStatus status = MultiBodyGravityStatus::InvalidInput;
+    math::Vec3 acceleration_m_s2{};
+    std::string impact_body_id{};
+    std::string error{};
+};
+
+struct MultiBodyPotentialResult {
+    bool ok = false;
+    MultiBodyGravityStatus status = MultiBodyGravityStatus::InvalidInput;
+    double potential_j_kg = 0.0;
+    std::string impact_body_id{};
+    std::string error{};
+};
+
+struct BattinFResult {
+    bool ok = false;
+    double value = 0.0;
+};
+
+namespace detail {
+
+// overflow-safe euclidean norm
+inline double safe_norm(const math::Vec3& v) {
+    return std::hypot(v.x, v.y, v.z);
+}
+
+// compute -mu / r^3 via sequential division to avoid spurious r^3 overflow at large r
+inline bool safe_neg_mu_over_r3(double mu, double r, double& out_scale) {
+    if (!std::isfinite(mu) || mu < 0.0 || !std::isfinite(r) || r <= 0.0) {
+        return false;
+    }
+    const double scale = ((-mu / r) / r) / r;
+    if (!std::isfinite(scale)) {
+        return false;
+    }
+    out_scale = scale;
+    return true;
+}
+
+inline bool validate_body_list(const std::vector<ActiveBodyState>& bodies, std::string& error_out) {
+    std::set<std::string, std::less<>> seen_ids;
+    for (const auto& body : bodies) {
+        try {
+            body.spec.validate();
+        } catch (const std::domain_error& ex) {
+            error_out = ex.what();
+            return false;
+        }
+        if (!body.position_i_m.is_finite()) {
+            error_out = "non-finite body position for id: " + body.spec.id;
+            return false;
+        }
+        const auto [it, inserted] = seen_ids.emplace(body.spec.id);
+        (void)it;
+        if (!inserted) {
+            error_out = "duplicate body id: " + body.spec.id;
+            return false;
+        }
+    }
+    return true;
+}
+
+// deterministic collision selection: deepest penetration margin first, then lexicographical id
+inline void record_impact_candidate(bool& has_impact,
+                                    double& worst_margin,
+                                    std::string& impact_id,
+                                    double dist_m,
+                                    double min_radius_m,
+                                    std::string_view body_id) {
+    const double margin = dist_m - min_radius_m;
+    if (!has_impact || margin < worst_margin ||
+        (margin == worst_margin && body_id < impact_id)) {
+        has_impact = true;
+        worst_margin = margin;
+        impact_id.assign(body_id);
+    }
+}
+
+} // namespace detail
+
+// cancellation-free battin f(q) = q * (3 + 3q + q^2) / (1 + (1 + q)^(3/2))
+// caller must ensure 1 + q > 0
+inline BattinFResult battin_f(double q) {
+    if (!std::isfinite(q)) {
+        return {false, 0.0};
+    }
+    const double one_plus_q = 1.0 + q;
+    if (!std::isfinite(one_plus_q) || one_plus_q <= 0.0) {
+        return {false, 0.0};
+    }
+    const double num = q * (3.0 + q * (3.0 + q));
+    const double denom = 1.0 + one_plus_q * std::sqrt(one_plus_q);
+    if (!std::isfinite(num) || !std::isfinite(denom) || denom <= 0.0) {
+        return {false, 0.0};
+    }
+    const double val = num / denom;
+    if (!std::isfinite(val)) {
+        return {false, 0.0};
+    }
+    return {true, val};
+}
+
+// evaluate single third-body tidal perturbation relative to central body using battin f(q)
+// a_3b = -mu_j / ||r_cj - r_sc||^3 * (r_sc + f(q) * r_cj)
+inline MultiBodyGravityResult third_body_perturbation_battin(const math::Vec3& r_sc_m,
+                                                             const math::Vec3& r_cj_m,
+                                                             const environment::CelestialBodySpec& body_j) {
+    try {
+        body_j.validate();
+    } catch (const std::domain_error& ex) {
+        return {false, MultiBodyGravityStatus::InvalidInput, {}, {}, ex.what()};
+    }
+    if (!r_sc_m.is_finite() || !r_cj_m.is_finite()) {
+        return {false, MultiBodyGravityStatus::NumericalError, {}, {}, "non-finite position vector"};
+    }
+    if (body_j.mu_m3_s2 == 0.0) {
+        return {true, MultiBodyGravityStatus::Ok, {0.0, 0.0, 0.0}, {}, {}};
+    }
+
+    const double r_cj_norm = detail::safe_norm(r_cj_m);
+    if (!std::isfinite(r_cj_norm) || r_cj_norm <= 0.0) {
+        return {false, MultiBodyGravityStatus::InvalidInput, {}, {},
+                "zero or non-finite central-to-perturbing body separation for id: " + body_j.id};
+    }
+
+    const math::Vec3 d_sc_to_j = r_cj_m - r_sc_m;
+    if (!d_sc_to_j.is_finite()) {
+        return {false, MultiBodyGravityStatus::NumericalError, {}, {}, "non-finite relative displacement"};
+    }
+    const double dist_j = detail::safe_norm(d_sc_to_j);
+    if (!std::isfinite(dist_j)) {
+        return {false, MultiBodyGravityStatus::NumericalError, {}, {}, "non-finite distance to body"};
+    }
+    if (dist_j <= body_j.min_radius_m) {
+        return {false, MultiBodyGravityStatus::ImpactOrSingularity, {}, body_j.id,
+                "impact or singularity with body: " + body_j.id};
+    }
+
+    // unit-scale vectors before computing q to prevent ||r_cj||^2 overflow
+    const math::Vec3 u_cj = r_cj_m / r_cj_norm;
+    const math::Vec3 s_sc = r_sc_m / r_cj_norm;
+    const double q = s_sc.dot(s_sc - u_cj * 2.0);
+    const BattinFResult fq = battin_f(q);
+    if (!fq.ok) {
+        return {false, MultiBodyGravityStatus::NumericalError, {}, {},
+                "invalid battin f(q) domain for body: " + body_j.id};
+    }
+
+    double scale = 0.0;
+    if (!detail::safe_neg_mu_over_r3(body_j.mu_m3_s2, dist_j, scale)) {
+        return {false, MultiBodyGravityStatus::NumericalError, {}, {},
+                "invalid gravitational scale for body: " + body_j.id};
+    }
+
+    const math::Vec3 bracket = r_sc_m + r_cj_m * fq.value;
+    const math::Vec3 accel = bracket * scale;
+    if (!bracket.is_finite() || !accel.is_finite()) {
+        return {false, MultiBodyGravityStatus::NumericalError, {}, {},
+                "non-finite battin acceleration for body: " + body_j.id};
+    }
+    return {true, MultiBodyGravityStatus::Ok, accel, {}, {}};
+}
+
+// direct barycentric multi-body gravity in global f_i:
+// a(r) = -sum_j mu_j * (r - r_j) / ||r - r_j||^3
+inline MultiBodyGravityResult direct_barycentric_gravity(const math::Vec3& r_i_m,
+                                                         const std::vector<ActiveBodyState>& bodies) {
+    if (!r_i_m.is_finite()) {
+        return {false, MultiBodyGravityStatus::NumericalError, {}, {}, "non-finite spacecraft position"};
+    }
+    std::string err;
+    if (!detail::validate_body_list(bodies, err)) {
+        return {false, MultiBodyGravityStatus::InvalidInput, {}, {}, err};
+    }
+
+    bool has_impact = false;
+    double worst_margin = 0.0;
+    std::string impact_id;
+    math::Vec3 total_a{0.0, 0.0, 0.0};
+
+    for (const auto& body : bodies) {
+        if (body.spec.mu_m3_s2 == 0.0) {
+            continue;
+        }
+        const math::Vec3 d = r_i_m - body.position_i_m;
+        if (!d.is_finite()) {
+            return {false, MultiBodyGravityStatus::NumericalError, {}, {},
+                    "non-finite displacement for body: " + body.spec.id};
+        }
+        const double dist = detail::safe_norm(d);
+        if (!std::isfinite(dist)) {
+            return {false, MultiBodyGravityStatus::NumericalError, {}, {},
+                    "non-finite distance for body: " + body.spec.id};
+        }
+        if (dist <= body.spec.min_radius_m) {
+            detail::record_impact_candidate(has_impact, worst_margin, impact_id,
+                                            dist, body.spec.min_radius_m, body.spec.id);
+            continue;
+        }
+        if (has_impact) {
+            continue;
+        }
+
+        double scale = 0.0;
+        if (!detail::safe_neg_mu_over_r3(body.spec.mu_m3_s2, dist, scale)) {
+            return {false, MultiBodyGravityStatus::NumericalError, {}, {},
+                    "invalid gravitational scale for body: " + body.spec.id};
+        }
+        total_a += d * scale;
+        if (!total_a.is_finite()) {
+            return {false, MultiBodyGravityStatus::NumericalError, {}, {},
+                    "non-finite summed gravitational acceleration"};
+        }
+    }
+
+    if (has_impact) {
+        return {false, MultiBodyGravityStatus::ImpactOrSingularity, {}, impact_id,
+                "impact or singularity with body: " + impact_id};
+    }
+    return {true, MultiBodyGravityStatus::Ok, total_a, {}, {}};
+}
+
+// central-body relative multi-body gravity using battin f(q) for all j != c
+// r_sc_m is spacecraft position relative to central body c (r_sc = r_i - r_c)
+inline MultiBodyGravityResult central_body_relative_gravity_battin(
+    const math::Vec3& r_sc_m,
+    std::string_view central_body_id,
+    const std::vector<ActiveBodyState>& bodies) {
+    if (!r_sc_m.is_finite()) {
+        return {false, MultiBodyGravityStatus::NumericalError, {}, {}, "non-finite relative spacecraft position"};
+    }
+    if (central_body_id.empty()) {
+        return {false, MultiBodyGravityStatus::InvalidInput, {}, {}, "central_body_id must not be empty"};
+    }
+    std::string err;
+    if (!detail::validate_body_list(bodies, err)) {
+        return {false, MultiBodyGravityStatus::InvalidInput, {}, {}, err};
+    }
+
+    std::size_t central_idx = bodies.size();
+    for (std::size_t i = 0; i < bodies.size(); ++i) {
+        if (bodies[i].spec.id == central_body_id) {
+            central_idx = i;
+            break;
+        }
+    }
+    if (central_idx == bodies.size()) {
+        return {false, MultiBodyGravityStatus::InvalidInput, {}, {},
+                "central_body_id not found in active bodies"};
+    }
+
+    const auto& central = bodies[central_idx];
+    bool has_impact = false;
+    double worst_margin = 0.0;
+    std::string impact_id;
+    math::Vec3 total_a{0.0, 0.0, 0.0};
+
+    // check central body first, then continue checking all bodies for deterministic impact selection
+    if (central.spec.mu_m3_s2 > 0.0) {
+        const double dist_c = detail::safe_norm(r_sc_m);
+        if (!std::isfinite(dist_c)) {
+            return {false, MultiBodyGravityStatus::NumericalError, {}, {}, "non-finite distance to central body"};
+        }
+        if (dist_c <= central.spec.min_radius_m) {
+            detail::record_impact_candidate(has_impact, worst_margin, impact_id,
+                                            dist_c, central.spec.min_radius_m, central.spec.id);
+        } else {
+            double scale_c = 0.0;
+            if (!detail::safe_neg_mu_over_r3(central.spec.mu_m3_s2, dist_c, scale_c)) {
+                return {false, MultiBodyGravityStatus::NumericalError, {}, {},
+                        "invalid gravitational scale for central body"};
+            }
+            total_a = r_sc_m * scale_c;
+            if (!total_a.is_finite()) {
+                return {false, MultiBodyGravityStatus::NumericalError, {}, {},
+                        "non-finite central body acceleration"};
+            }
+        }
+    }
+
+    for (std::size_t i = 0; i < bodies.size(); ++i) {
+        if (i == central_idx || bodies[i].spec.mu_m3_s2 == 0.0) {
+            continue;
+        }
+        const auto& body = bodies[i];
+        const math::Vec3 r_cj = body.position_i_m - central.position_i_m;
+        if (!r_cj.is_finite()) {
+            return {false, MultiBodyGravityStatus::NumericalError, {}, {},
+                    "non-finite central-to-body displacement for id: " + body.spec.id};
+        }
+        const double r_cj_norm = detail::safe_norm(r_cj);
+        if (!std::isfinite(r_cj_norm) || r_cj_norm <= 0.0) {
+            return {false, MultiBodyGravityStatus::InvalidInput, {}, {},
+                    "coincident perturbing body with central body: " + body.spec.id};
+        }
+        const math::Vec3 d_sc_to_j = r_cj - r_sc_m;
+        if (!d_sc_to_j.is_finite()) {
+            return {false, MultiBodyGravityStatus::NumericalError, {}, {},
+                    "non-finite relative displacement for body: " + body.spec.id};
+        }
+        const double dist_j = detail::safe_norm(d_sc_to_j);
+        if (!std::isfinite(dist_j)) {
+            return {false, MultiBodyGravityStatus::NumericalError, {}, {},
+                    "non-finite distance for body: " + body.spec.id};
+        }
+        if (dist_j <= body.spec.min_radius_m) {
+            detail::record_impact_candidate(has_impact, worst_margin, impact_id,
+                                            dist_j, body.spec.min_radius_m, body.spec.id);
+            continue;
+        }
+        if (has_impact) {
+            continue;
+        }
+
+        const auto pert = third_body_perturbation_battin(r_sc_m, r_cj, body.spec);
+        if (!pert.ok) {
+            return pert;
+        }
+        total_a += pert.acceleration_m_s2;
+        if (!total_a.is_finite()) {
+            return {false, MultiBodyGravityStatus::NumericalError, {}, {},
+                    "non-finite summed relative gravitational acceleration"};
+        }
+    }
+
+    if (has_impact) {
+        return {false, MultiBodyGravityStatus::ImpactOrSingularity, {}, impact_id,
+                "impact or singularity with body: " + impact_id};
+    }
+    return {true, MultiBodyGravityStatus::Ok, total_a, {}, {}};
+}
+
+// gravitational specific potential phi(r) = -sum_j mu_j / ||r - r_j||
+inline MultiBodyPotentialResult multi_body_potential(const math::Vec3& r_i_m,
+                                                     const std::vector<ActiveBodyState>& bodies) {
+    if (!r_i_m.is_finite()) {
+        return {false, MultiBodyGravityStatus::NumericalError, 0.0, {}, "non-finite spacecraft position"};
+    }
+    std::string err;
+    if (!detail::validate_body_list(bodies, err)) {
+        return {false, MultiBodyGravityStatus::InvalidInput, 0.0, {}, err};
+    }
+
+    bool has_impact = false;
+    double worst_margin = 0.0;
+    std::string impact_id;
+    double phi = 0.0;
+
+    for (const auto& body : bodies) {
+        if (body.spec.mu_m3_s2 == 0.0) {
+            continue;
+        }
+        const math::Vec3 d = r_i_m - body.position_i_m;
+        if (!d.is_finite()) {
+            return {false, MultiBodyGravityStatus::NumericalError, 0.0, {},
+                    "non-finite displacement for body: " + body.spec.id};
+        }
+        const double dist = detail::safe_norm(d);
+        if (!std::isfinite(dist)) {
+            return {false, MultiBodyGravityStatus::NumericalError, 0.0, {},
+                    "non-finite distance for body: " + body.spec.id};
+        }
+        if (dist <= body.spec.min_radius_m) {
+            detail::record_impact_candidate(has_impact, worst_margin, impact_id,
+                                            dist, body.spec.min_radius_m, body.spec.id);
+            continue;
+        }
+        if (has_impact) {
+            continue;
+        }
+        phi += -body.spec.mu_m3_s2 / dist;
+        if (!std::isfinite(phi)) {
+            return {false, MultiBodyGravityStatus::NumericalError, 0.0, {},
+                    "non-finite gravitational potential"};
+        }
+    }
+
+    if (has_impact) {
+        return {false, MultiBodyGravityStatus::ImpactOrSingularity, 0.0, impact_id,
+                "impact or singularity with body: " + impact_id};
+    }
+    return {true, MultiBodyGravityStatus::Ok, phi, {}, {}};
+}
+
+} // namespace warpcad::physics
