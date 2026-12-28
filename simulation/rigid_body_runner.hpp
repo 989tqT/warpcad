@@ -343,8 +343,9 @@ public:
             }
 
             if (t_seg_end > t_s_) {
-                // one-sided pre-depletion step: back off by 1e-13 relative to keep
-                // accumulated float64 tank masses strictly >= 0 at every rk45 trial stage
+                // bounded one-sided pre-depletion backoff approximation (1 - 1e-13 relative):
+                // keeps accumulated float64 tank masses >= 0 at every rk45 trial stage;
+                // non-depleting states stop at t_int_end while t_s_ advances to t_seg_end
                 const double t_int_end = depleting_tanks.empty()
                                              ? t_seg_end
                                              : (t_s_ + (t_seg_end - t_s_) * (1.0 - 1e-13));
