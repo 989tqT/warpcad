@@ -63,4 +63,8 @@ if(BUILD_TESTING)
     add_executable(test_rigid_body_convergence tests/numerical/test_rigid_body_convergence.cpp)
     target_link_libraries(test_rigid_body_convergence PRIVATE warpcad_core)
     add_test(NAME numerical_rigid_body_convergence COMMAND test_rigid_body_convergence)
+
+    add_executable(test_rigid_body_coupled tests/analytical/test_rigid_body_coupled.cpp)
+    target_link_libraries(test_rigid_body_coupled PRIVATE warpcad_core)
+    add_test(NAME analytical_rigid_body_coupled COMMAND test_rigid_body_coupled)
 endif()

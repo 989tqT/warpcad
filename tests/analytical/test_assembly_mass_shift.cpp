@@ -47,6 +47,11 @@ void expect_vec_near(const Vec3& a, const Vec3& b, double tol, const char* label
 }
 
 void expect_mat_near(const Mat3& a, const Mat3& b, double tol, const char* label) {
+    if (!a.is_finite() || !b.is_finite()) {
+        std::cerr << "FAIL [" << label << "]: non-finite matrix entry\n";
+        ++g_failures;
+        return;
+    }
     for (std::size_t r = 0; r < 3; ++r) {
         for (std::size_t c = 0; c < 3; ++c) {
             if (std::abs(a(r, c) - b(r, c)) > tol) {
@@ -118,6 +123,10 @@ void test_fixed_centroid_lumped_and_asymmetric_tanks() {
     tank_b.tank = TankSpec{"B", TankDistributionModel::FixedCentroidLumped, 100.0, 0.5, 1.0};
 
     SpacecraftAssembly asm_sc({hull, tank_a, tank_b});
+    expect_true(asm_sc.tank_index("A") == 0, "tank index A = 0");
+    expect_true(asm_sc.tank_index("B") == 1, "tank index B = 1");
+    expect_true(asm_sc.tank_id_at(0) == "A", "tank id at 0 = A");
+    expect_true(asm_sc.tank_id_at(1) == "B", "tank id at 1 = B");
     const auto cfg1 = asm_sc.evaluate({100.0, 50.0});
     const auto cfg2 = asm_sc.evaluate({50.0, 100.0});
 
@@ -237,6 +246,14 @@ void test_invalid_inputs_fail_closed() {
     bad_th.node_id = "h";
     bad_th.thrust_force_dir_in_local = {2.0, 0.0, 0.0};
     expect_throws([&] { SpacecraftAssembly({ok_hull}, {bad_th}); }, "reject non-unit thruster dir");
+
+    // unknown tank distribution enum value rejected
+    TankSpec bad_enum{"bad", static_cast<TankDistributionModel>(99), 50.0, 0.5, 1.0};
+    expect_throws([&] { (void)bad_enum.evaluate_fluid(10.0); }, "reject unknown TankDistributionModel");
+
+    // out-of-range tank index and unknown tank id lookups throw
+    expect_throws([&] { (void)ok_asm.tank_id_at(9); }, "reject out-of-range tank_id_at");
+    expect_throws([&] { (void)ok_asm.tank_index("nope"); }, "reject unknown tank_index");
 }
 
 } // namespace

@@ -35,7 +35,13 @@ struct AugmentedState {
     double total_propellant_mass_kg() const {
         double sum = 0.0;
         for (double m : tank_masses_kg) {
+            if (!std::isfinite(m)) {
+                throw std::overflow_error("non-finite tank propellant mass");
+            }
             sum += m;
+            if (!std::isfinite(sum)) {
+                throw std::overflow_error("total propellant mass overflow");
+            }
         }
         return sum;
     }
@@ -159,6 +165,7 @@ struct RigidBodyTelemetry {
 };
 
 // validate symmetric positive-definite rigid-body inertia tensor and compute inverse
+// conditioning limit: rejects tensors with eig_min <= 1e-11 * max_abs_entry
 inline bool validate_rigid_inertia(const math::Mat3& i_cm, math::Mat3& i_inv_out) {
     if (!i_cm.is_finite() || !i_cm.is_symmetric(0.0, 1e-10)) {
         return false;

@@ -55,16 +55,20 @@ struct TankSpec {
         }
 
         const double fill = propellant_mass_kg / full_propellant_mass_kg;
-        if (distribution == TankDistributionModel::FixedCentroidLumped) {
-            const auto full_cyl = physics::solid_cylinder_z(full_propellant_mass_kg, radius_m, length_m);
-            return {propellant_mass_kg, {}, full_cyl.inertia_kg_m2 * fill};
+        switch (distribution) {
+            case TankDistributionModel::FixedCentroidLumped: {
+                const auto full_cyl = physics::solid_cylinder_z(full_propellant_mass_kg, radius_m, length_m);
+                return {propellant_mass_kg, {}, full_cyl.inertia_kg_m2 * fill};
+            }
+            case TankDistributionModel::AxialSettled: {
+                // axial_settled: uniform density cylinder packed from base z = -l/2 to z = -l/2 + f*l
+                const double h = fill * length_m;
+                const double z_cm = -0.5 * length_m + 0.5 * h;
+                const auto settled = physics::solid_cylinder_z(propellant_mass_kg, radius_m, h);
+                return {propellant_mass_kg, {0.0, 0.0, z_cm}, settled.inertia_kg_m2};
+            }
         }
-
-        // axial_settled: uniform density cylinder packed from base z = -l/2 to z = -l/2 + f*l
-        const double h = fill * length_m;
-        const double z_cm = -0.5 * length_m + 0.5 * h;
-        const auto settled = physics::solid_cylinder_z(propellant_mass_kg, radius_m, h);
-        return {propellant_mass_kg, {0.0, 0.0, z_cm}, settled.inertia_kg_m2};
+        throw std::domain_error("unknown TankDistributionModel enum value");
     }
 };
 

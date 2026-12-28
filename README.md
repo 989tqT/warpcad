@@ -58,10 +58,10 @@ warpcad/
 │   ├── gravity/               # point-mass central gravity
 │   ├── integrators/           # rk4, dormand-prince rk45, rigid-body rk45
 │   ├── mass_properties/       # analytical solids and parallel-axis combiner
-│   └── propulsion/            # engine spec, exhaust velocity, mass flow
+│   └── propulsion/            # engine spec, exhaust velocity, mass flow, body thrusters
 ├── schemas/
 │   └── project-v0.1.schema.json
-├── simulation/                # scenario config, immutable snapshots, runner
+├── simulation/                # scenario config, immutable snapshots, 3-dof and 6-dof runners
 ├── tests/
 │   ├── analytical/
 │   ├── numerical/

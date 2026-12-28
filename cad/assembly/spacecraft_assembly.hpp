@@ -74,6 +74,21 @@ public:
     std::size_t thruster_count() const { return thrusters_.size(); }
     double dry_mass_kg() const { return dry_mass_kg_; }
 
+    const std::string& tank_id_at(std::size_t index) const {
+        if (index >= tank_node_indices_.size()) {
+            throw std::out_of_range("tank index out of range");
+        }
+        return nodes_[tank_node_indices_[index]].tank->tank_id;
+    }
+
+    std::size_t tank_index(const std::string& tank_id) const {
+        const auto it = tank_id_to_index_.find(tank_id);
+        if (it == tank_id_to_index_.end()) {
+            throw std::out_of_range("unknown tank_id: " + tank_id);
+        }
+        return it->second;
+    }
+
     const math::RigidTransform& resolved_transform_s_from_node(const std::string& node_id) const {
         const auto it = id_to_index_.find(node_id);
         if (it == id_to_index_.end()) {
@@ -156,6 +171,7 @@ private:
     std::vector<ComponentNode> nodes_;
     std::vector<ThrusterMount> thrusters_;
     std::map<std::string, std::size_t> id_to_index_;
+    std::map<std::string, std::size_t> tank_id_to_index_;
     std::vector<math::RigidTransform> s_from_local_;
     std::vector<std::size_t> tank_node_indices_;
     double dry_mass_kg_ = 0.0;
@@ -192,6 +208,7 @@ private:
                 if (!tank_ids.insert(n.tank->tank_id).second) {
                     throw std::domain_error("duplicate tank_id: " + n.tank->tank_id);
                 }
+                tank_id_to_index_.emplace(n.tank->tank_id, tank_node_indices_.size());
                 tank_node_indices_.push_back(i);
             }
         }
