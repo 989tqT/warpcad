@@ -1,6 +1,6 @@
 # warpCAD Phase 3 Specification — Solar-System Multi-Body Gravity & Ephemeris Provenance
 
-- Status: Draft v0.2 (revised — GM provenance, split-epoch precision, NASA TDB coefficient, IERS Bulletin C72, leap-second & provider semantics corrected; ready for Phase 3A review)
+- Status: Accepted & Implemented v0.2 (Phase 3A `6b341dd`, Phase 3B `e52bcbf`, Phase 3C `9ff605b`; 5/5 remote CI checks passing, 16/16 `CTest` targets)
 - Prerequisite: Phase 2 (2A–2D) complete at commit `6ae82a9` (5/5 remote CI checks passing, 13/13 `CTest` targets)
 - Scope: headless C++20 celestial-body catalog, precision-preserving split-epoch time-scale conversions (`UTC` / `TAI` / `TT` / `TDB`), ephemeris provenance contract, multi-body gravitational acceleration (barycentric & Battin `f(q)` relative forms), and per-body impact detection. Zero GUI, Qt, Open CASCADE, or 3D rendering dependencies.
 - Compatibility rule: Phase 1 (`State7`, `earth_j2000()`, `SimulationRunner`) and Phase 2 (`SpacecraftAssembly`, `AugmentedState`, `integrate_torque_free_rigid_body`, `RigidBodyRunner`) APIs and constants remain intact.
@@ -172,8 +172,9 @@ simulation/
 └── closed_nbody_runner.hpp          # Phase 3C: mutually integrated bodies + spacecraft
 
 tests/
-├── unit/test_time_and_ephemeris.cpp # Phase 3A
-└── analytical/test_multibody_gravity.cpp # Phase 3B–3C
+├── unit/test_time_and_ephemeris.cpp      # Phase 3A
+├── analytical/test_multibody_gravity.cpp # Phase 3B
+└── analytical/test_multibody_runners.cpp # Phase 3C
 ```
 
 Phase 3A scope is strictly limited to `core/time/time_scales.hpp`, `environment/celestial_body.hpp`, `environment/ephemeris_provider.hpp`, and `tests/unit/test_time_and_ephemeris.cpp`.
@@ -231,6 +232,8 @@ All values cross-verified in parallel via **Wolfram Cloud** (18–30 digit worki
 4. Ephemeris providers expose `native_time_scale` + full provenance and fail closed on unknown bodies or out-of-bounds epochs.
 5. Vectors 3A–3F pass locally and across `windows-msvc`, `linux-gcc`, `linux-clang`, `linux-sanitizers`, and `docs-check` CI.
 6. Prescribed-ephemeris N-body energy is strictly tagged `diagnostic_only`.
+
+All six items above are satisfied as of commit `9ff605b` (Phase 3A: `6b341dd`, Phase 3B: `e52bcbf`, Phase 3C: `9ff605b`; 16/16 `CTest` passing across `windows-msvc`, `linux-gcc`, `linux-clang`, `linux-sanitizers`, plus `docs-check`).
 
 ---
 

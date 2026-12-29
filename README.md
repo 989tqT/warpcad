@@ -2,7 +2,7 @@
 
 Desktop engineering workstation for designing spacecraft assemblies and simulating their physical motion in 3D space.
 
-Status: Phase 0–2 complete + Phase 3A (`core/time/`, `environment/`) implemented with 14 unit, analytical, and numerical `CTest` targets. No GUI, CAD kernel, or 3D viewport exists yet.
+Status: Phase 0–3 complete (`core/`, `cad/assembly/`, `environment/`, `physics/`, `simulation/`) with 16 unit, analytical, and numerical `CTest` targets. No GUI, CAD kernel, or 3D viewport exists yet.
 
 ## Build & Test (Headless Core)
 
@@ -19,7 +19,7 @@ ctest --test-dir build -C Release --output-on-failure
 - [docs/SPEC-v0.1.md](docs/SPEC-v0.1.md) — Product & Technical Specification v0.1 (scope, subsystems, physics requirements, component data model, UI layout, verification matrix, decisions).
 - [docs/PHASE1-SPEC.md](docs/PHASE1-SPEC.md) — Phase 1 Orbital Dynamics Engine specification (completed at `2ac8069`).
 - [docs/PHASE2-SPEC.md](docs/PHASE2-SPEC.md) — Phase 2 Spacecraft Assembly & 6-DOF Dynamics specification v0.2 (completed at `6ae82a9`).
-- [docs/PHASE3-SPEC.md](docs/PHASE3-SPEC.md) — Phase 3 Solar-System Multi-Body Gravity & Ephemeris Provenance specification v0.2 (DE440 constants, split-epoch time scales, IERS C72, Vectors 3A–3F).
+- [docs/PHASE3-SPEC.md](docs/PHASE3-SPEC.md) — Phase 3 Solar-System Multi-Body Gravity & Ephemeris Provenance specification v0.2 (completed at `9ff605b`).
 - [docs/PHYSICS-CONVENTIONS.md](docs/PHYSICS-CONVENTIONS.md) — Normative math, frame, quaternion, variable-mass rocket, propellant distribution, ephemeris time-scale, and energy-tagging rules.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Module boundaries, coordinate/render separation, and candidate dependency evaluation (Open CASCADE, Basilisk, NASA GMAT, Orekit).
 - [docs/ROADMAP.md](docs/ROADMAP.md) — Phased implementation plan (Phase 0 through Phase 5) with concrete exit checks.
@@ -59,13 +59,13 @@ warpcad/
 ├── environment/               # de440 celestial bodies, ephemeris provenance, offline providers
 ├── physics/
 │   ├── dynamics/              # state7, rigid-body augmented state, conservation tags, orbital elements
-│   ├── gravity/               # point-mass central gravity
+│   ├── gravity/               # point-mass and multi-body gravity (barycentric, battin f(q))
 │   ├── integrators/           # rk4, dormand-prince rk45, rigid-body rk45
 │   ├── mass_properties/       # analytical solids and parallel-axis combiner
 │   └── propulsion/            # engine spec, exhaust velocity, mass flow, body thrusters
 ├── schemas/
 │   └── project-v0.1.schema.json
-├── simulation/                # scenario config, immutable snapshots, 3-dof and 6-dof runners
+├── simulation/                # 3-dof, 6-dof, prescribed multi-body, and closed n-body runners
 ├── tests/
 │   ├── analytical/
 │   ├── numerical/

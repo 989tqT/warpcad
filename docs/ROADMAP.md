@@ -31,16 +31,15 @@ Completed deliverables:
 - Coupled 6-DOF `AugmentedState` (`13 + N_tanks`), separated `constant_inertia` and `quasi_static_inertia` modes, independent/simultaneous per-tank depletion splitting (bounded `1 - 1e-13` pre-depletion backoff), and structural datum reconstruction.
 - Verified Vectors A–F plus `enforce_non_negative_tanks` RK45 trial-stage validation.
 
-## Phase 3 — Solar-System Multi-Body Gravity & Ephemeris Provenance (Planning Active)
+## Phase 3 — Solar-System Multi-Body Gravity & Ephemeris Provenance (Completed)
 
-Normative spec: [PHASE3-SPEC.md](PHASE3-SPEC.md).
+Completed across vertical slices 3A–3C and verified at commit `9ff605b` with 5/5 remote CI checks passing (16/16 `CTest` targets across GCC, Clang, MSVC, Sanitizers; `docs-check` passing). Normative spec: [PHASE3-SPEC.md](PHASE3-SPEC.md).
 
-Deliverables:
-- Time-scale conversions (`UTC` / `TAI` / `TT` / `TDB`) with versioned leap-second table.
-- Celestial body library (`Sun`, `Earth`, `Moon`, `Mars`, `Jupiter`, `Custom Body`) with verified JPL DE440 `GM` constants and `EphemerisProvenance`.
-- Multi-body gravity (direct barycentric + cancellation-free Battin `f(q)` third-body form) with per-body impact reporting.
-- Analytical & cross-validated tests (Vectors 3A–3F).
-- GUI, 3D viewport, and Open CASCADE remain deferred.
+Completed deliverables:
+- Phase 3A (`6b341dd`): split-epoch time-scale conversions (`UTC` / `TAI` / `TT` / `TDB`) with overflow guards, full 1972–2017 IERS Bulletin C72 leap-second table (`23:59:60` preserved distinctly), JPL DE440 body catalog with separate GM/radius provenance (preserving legacy Phase 1 Earth GM), `EphemerisProvenance` (`native_time_scale`), and offline static/Kepler providers enforcing canonical `TdbEpoch`.
+- Phase 3B (`e52bcbf`): direct barycentric multi-body gravity, unit-scaled exponent-balanced Battin `f(q)` third-body perturbation (`std::frexp`/`std::ldexp` + nonzero-`r_sc` zero-bracket guard), specific potential helper, `NumericalError` classification for non-finite body states, and deterministic per-body impact selection.
+- Phase 3C (`9ff605b`): independent `PrescribedMultiBodyRunner` (`F_I` frame shift + central-body inertial acceleration restoration, static vs dynamic conservation tags, moving-provider guard) and `ClosedNBodyRunner` (sorted deterministic body ordering, pairwise Newton 3rd law, `run_rk4` / `run_rk45`, simultaneous `P`/`L`/`E` conservation, canonical collision pair IDs), with consistent failure-snapshot `epoch_tdb`, `derived_telemetry_valid`, and non-recursive derived-telemetry recomputation.
+- Verified Vectors 3A–3F locally and in remote CI (16/16 `CTest`). GUI, 3D viewport, and Open CASCADE remain deferred.
 
 ## Phase 4 — Variable-Mass Rotational Control-Volume & Perturbations (Level 2 Complete)
 
