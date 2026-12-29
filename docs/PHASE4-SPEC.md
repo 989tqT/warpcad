@@ -1,0 +1,253 @@
+# warpCAD Phase 4 Specification — Variable-Mass Rotational Control-Volume Dynamics, Actuators & Environmental Perturbations
+
+- Status: Draft v0.1 (specification for review; no Phase 4 code implemented yet)
+- Prerequisite: Phase 3 formally closed at commit `4148fe3` (5/5 remote CI checks passing, 16/16 `CTest` targets)
+- Scope: headless C++20 open-system variable-mass rotational control-volume dynamics (jet damping & inertia-rate terms), reaction wheel assembly (RWA) angular-momentum exchange, PD quaternion-error attitude control, RCS thruster-group allocation, atmospheric drag, solar radiation pressure (SRP) with cylindrical shadow, and gravity-gradient torque. Zero GUI, Qt, Open CASCADE, or 3D rendering dependencies.
+- Compatibility rule: Phase 1 (`State7`, `SimulationRunner`), Phase 2 (`SpacecraftAssembly`, `AugmentedState`, `RigidBodyRunner`), and Phase 3 (`SplitEpoch`, `IEphemerisProvider`, `multi_body_gravity.hpp`, `PrescribedMultiBodyRunner`, `ClosedNBodyRunner`) APIs and tests remain intact.
+- Normative parent docs: [SPEC-v0.1.md](SPEC-v0.1.md), [PHYSICS-CONVENTIONS.md](PHYSICS-CONVENTIONS.md), [PHASE2-SPEC.md](PHASE2-SPEC.md), [PHASE3-SPEC.md](PHASE3-SPEC.md).
+
+---
+
+## 1. Phase 4 Scope & Explicit Non-Goals
+
+Included:
+- Open-system variable-mass rotational control-volume dynamics mode (`ControlVolumeVariableMass`) alongside Phase 2's `ConstantInertia` and `QuasiStaticInertia` modes.
+- Explicit nozzle exit geometry (`exit_pos_in_s_m`) and jet-damping tensor $\mathbf{J}_{\mathrm{nozzle},k}$ separated from propellant tank inertia rate $\dot{\mathbf{I}}_{\mathrm{cm}}$.
+- Reaction wheel assembly (RWA) state augmentation (`h_w_i` wheel angular momentum along declared spin axes) with torque-rate and momentum-saturation clamps.
+- Attitude control modes: open-loop torque, PD shortest-arc quaternion-error tracking (handling `q` / `-q` double cover), and torque saturation.
+- RCS thruster-group wrench allocation (deterministic mapping from commanded body torque to active RCS mounts, clamped to `[0, 1]` throttle).
+- Environmental perturbations with explicit regime-of-validity guards and separate conservation tagging:
+  - Exponential atmospheric drag with co-rotating planet atmosphere and hard vacuum altitude cutoff.
+  - Cannonball solar radiation pressure (SRP) using IAU 2015 `S_0 = 1361.0 W/m²` and cylindrical occultation check.
+  - Gravity-gradient torque $\boldsymbol\tau_{gg,B}$.
+
+Explicit non-goals for Phase 4:
+- Liquid propellant sloshing, capillary/surface-tension meniscus dynamics, or internal tank swirl ($\mathbf{h}_{\mathrm{rel}} \ne 0$).
+- Non-spherical Earth harmonics (`J_2`..`J_n`), NRLMSISE-00 / JB2008 solar-flux atmospheric models, penumbra SRP shading, magnetorquers, or flexible-body structural modes.
+- GUI, 3D viewport, Open CASCADE B-Rep import, thermal balance, electrical power budgets, or scripting (Phase 5).
+
+---
+
+## 2. Open-System Variable-Mass Rotational Control-Volume Equation
+
+### 2.1 Reynolds Transport Theorem Derivation (Instantaneous `F_CM`)
+
+Apply angular-momentum balance to the open control volume $\Omega(t)$ enclosing the spacecraft instantaneously centered at $\vec r_{\mathrm{cm}}$ (`F_CM`):
+
+$$\frac{d\vec H_{\mathrm{sys}}}{dt} = \mathbf{I}_{\mathrm{cm}}\dot{\vec\omega}_B + \vec\omega_B \times (\mathbf{I}_{\mathrm{cm}}\vec\omega_B) + \dot{\mathbf{I}}_{\mathrm{cm}}\vec\omega_B + \dot{\vec h}_{\mathrm{rel}} + \int_{\partial\Omega_{\mathrm{out}}} \vec r \times (\vec\omega_B \times \vec r + \vec v_{\mathrm{rel}})\,(\rho \vec v_{\mathrm{rel}}\cdot\vec n)\,dA = \sum \vec\tau_{\mathrm{ext},B}$$
+
+Assumptions for `ControlVolumeVariableMass` (**must be exposed in telemetry metadata**):
+- **Quasi-steady symmetric drain (`no_internal_swirl`):** $\vec h_{\mathrm{rel}} = \int_\Omega \vec r \times \vec v_{\mathrm{rel}}\,\rho\,dV = \vec 0$ and $\dot{\vec h}_{\mathrm{rel}} = \vec 0$.
+- **Lumped nozzle exit plane:** for each active engine $k$ with positive exhaust mass flow $\dot m_{e,k} = -\dot m_k = \|\vec F_{k,B}\| / (I_{\mathrm{sp},k} g_0) > 0$ exiting at CoM-relative position $\vec r_{e,k} = \vec r_{\mathrm{exit},k,S} - \vec r_{\mathrm{cm},S}$, the outgoing rigid-body-entrainment angular-momentum flux is:
+  $$\dot m_{e,k}\,\vec r_{e,k}\times(\vec\omega_B\times\vec r_{e,k}) = \dot m_{e,k}\,\mathbf{J}_{\mathrm{nozzle},k}\,\vec\omega_B, \qquad \mathbf{J}_{\mathrm{nozzle},k} = (\vec r_{e,k}\cdot\vec r_{e,k})\mathbf{E}_3 - \vec r_{e,k}\vec r_{e,k}^T$$
+- **Effective thrust torque:** moving $-\dot m_{e,k}(\vec r_{e,k}\times\vec v_{\mathrm{rel},k})$ to the RHS yields $\vec\tau_{\mathrm{thrust},k} = \vec r_{e,k}\times\vec F_{k,B}$, matching [PHYSICS-CONVENTIONS.md](PHYSICS-CONVENTIONS.md) Section 4 without double-counting thrust.
+
+### 2.2 Governing Rotational ODE (`ControlVolumeVariableMass`)
+
+$$\mathbf{I}_{\mathrm{cm}}\dot{\vec\omega}_B = \sum_k \vec\tau_{\mathrm{thrust},k} + \vec\tau_{\mathrm{rw},B} + \vec\tau_{\mathrm{ext},B} - \vec\omega_B\times(\mathbf{I}_{\mathrm{cm}}\vec\omega_B) - \left(\dot{\mathbf{I}}_{\mathrm{cm}} + \sum_k \dot m_{e,k}\,\mathbf{J}_{\mathrm{nozzle},k}\right)\vec\omega_B$$
+
+Sign-consistency invariants:
+- Mass shed at the same transverse radius as the nozzle ($r_e = r_t$) gives $\dot I + \dot m_e r_e^2 = -\dot m_e r_t^2 + \dot m_e r_t^2 = 0 \implies \dot\omega = 0$ (remaining mass keeps its spin rate).
+- Propellant sitting at the CoM ($\dot I = 0$) exhausting through a nozzle at radius $L_n$ gives $I\dot\omega + \dot m_e L_n^2\omega = 0$ (strictly dissipative jet damping).
+- Mass dumped at the CoM ($r_e = 0$) gives $I\dot\omega + \dot I\omega = 0 \implies I\omega = \text{const}$ (angular-momentum conservation).
+
+### 2.3 Analytical $\dot{\mathbf{I}}_{\mathrm{cm}}$ Calculation & Moving-CoM Residual
+
+- $\dot{\mathbf{I}}_{\mathrm{cm}}$ must be computed **analytically** from per-tank $\dot m_i$, tank fill model (`fixed_centroid_lumped` or `axial_settled`), and instantaneous CoM velocity $\dot{\vec r}_{\mathrm{cm},S}$ (reusing Phase 2D's `evaluate_com_velocity_in_s()`), not via casual finite differences.
+- For `axial_settled` asymmetric tanks, the internal moving-CoM Coriolis/relative-flow term $\dot{\vec h}_{\mathrm{rel}}$ is explicitly **not** modeled in Phase 4 (`quasi_steady_no_internal_swirl`). Conservation of spin angular momentum is therefore tagged `DiagnosticOnly` whenever engines burn in `ControlVolumeVariableMass` mode.
+- Wait-free boundary rule: `exit_pos_in_s_m` is an explicit optional field on nozzle/thruster definitions defaulting to `position_in_s` when omitted; callers must not conflate nozzle throat/exit plane with gimbal mount when jet-damping torque is evaluated.
+
+### 2.4 State Ownership & Extended State Vector
+
+Do **not** mutate Phase 2's `AugmentedState` contract. Introduce a separate Phase 4 state struct (e.g., `ActuatedRigidBodyState`):
+
+```text
+y(t) = [ r_cm_i (3), v_cm_i (3), q_bi (4), omega_b (3),
+         tank_masses_kg (N_tanks),
+         wheel_momenta_n_m_s (N_wheels) ]
+```
+
+Dimension: `13 + N_tanks + N_wheels`. All fields IEEE-754 `double`, SI units, finite-checked at every RK45 trial stage (`tank_masses_kg >= 0`, `|h_w| <= h_max_w`).
+
+---
+
+## 3. Reaction Wheels, Attitude Control & RCS Allocation
+
+### 3.1 Reaction Wheel Assembly (RWA)
+
+Each wheel $w$ has a unit spin axis $\hat a_{w,B}$ in `F_CM`, maximum torque $\tau_{\max,w} > 0$, maximum angular-momentum capacity $h_{\max,w} > 0$, and scalar angular momentum $h_w \in [-h_{\max,w}, h_{\max,w}]$ relative to the spacecraft body (absorbed into rigid spacecraft inertia $\mathbf{I}_{\mathrm{sc}}$):
+
+$$\mathbf{H}_{\mathrm{sys},B} = \mathbf{I}_{\mathrm{cm}}\vec\omega_B + \sum_{w=1}^{N_w} h_w \hat a_{w,B}$$
+
+With commanded motor torque $\tau_{w,\mathrm{cmd}}$ applied **by the wheel onto the spacecraft** (so reaction torque on wheel is $-\tau_{w,\mathrm{cmd}}$):
+
+$$\dot h_w = -\tau_{w,\mathrm{eff}}, \qquad \vec\tau_{\mathrm{rw},B} = \sum_{w=1}^{N_w} \tau_{w,\mathrm{eff}}\,\hat a_{w,B}$$
+
+Saturation rule (one-sided, prevents momentum runaway beyond $\pm h_{\max,w}$):
+- Clamp $\tau_{w,\mathrm{cmd}}$ to $[-\tau_{\max,w}, +\tau_{\max,w}]$.
+- If $h_w \ge h_{\max,w}$ and $\dot h_w > 0$ (i.e. $\tau_{w,\mathrm{eff}} < 0$), clamp $\tau_{w,\mathrm{eff}} = 0$.
+- If $h_w \le -h_{\max,w}$ and $\dot h_w < 0$ (i.e. $\tau_{w,\mathrm{eff}} > 0$), clamp $\tau_{w,\mathrm{eff}} = 0$.
+- Integration splits or enforces smooth saturation bounds; **never** silently discard excess momentum while leaving $\vec\tau_{\mathrm{rw},B}$ nonzero.
+- In torque-free, constant-inertia mode with zero external torque and zero active engines, $\vec L_{\mathrm{sys},I} = \mathbf{R}_{BI}\mathbf{H}_{\mathrm{sys},B}$ is tagged `ConservedCheck`.
+
+### 3.2 PD Quaternion-Error Attitude Controller
+
+Given desired constant or target attitude $q_{\mathrm{des}}$ (scalar-first unit `q_BI`), compute shortest-arc error:
+
+$$q_{\mathrm{err}} = q_{\mathrm{des}}^* \otimes q_{BI}$$
+
+If $q_{\mathrm{err},w} < 0$, negate $q_{\mathrm{err}} \leftarrow -q_{\mathrm{err}}$ to guarantee rotation angle $\theta \le \pi$ and identical control torque for $q_{BI}$ and $-q_{BI}$. Let $\vec e_q = [q_{\mathrm{err},x}, q_{\mathrm{err},y}, q_{\mathrm{err},z}]^T$:
+
+$$\vec\tau_{\mathrm{ctrl},B} = -K_p \vec e_q - K_d \vec\omega_B$$
+
+where $K_p, K_d$ are validated finite, non-negative diagonal or scalar gains, and output torque is clamped per-axis or norm-bounded to $\tau_{\max}$. When tracking a time-varying desired rate $\vec\omega_{\mathrm{des}}$, substitute $\vec\omega_{\mathrm{err}} = \vec\omega_B - \vec\omega_{\mathrm{des}}$ (explicitly optional).
+
+### 3.3 RCS Thruster Group Allocation
+
+Given a set of RCS mounts (each with lever-arm torque vector $\vec u_k = (\vec r_{k,S} - \vec r_{\mathrm{cm},S}) \times (F_{\max,k}\hat d_{k,B})$) and commanded torque $\vec\tau_{\mathrm{cmd},B}$:
+- Minimum Phase 4 baseline: deterministic non-negative per-axis directional allocation mapping positive/negative roll/pitch/yaw commands to opposing thruster pairs with throttle $u_k \in [0, 1]$, linked to RCS tank depletion identical to main engines.
+- Over-actuated optimal pseudoinverse / linear programming allocation is optional after the directional baseline passes verification.
+- RCS torque consumes propellant and uses the exact `ControlVolumeVariableMass` momentum-flux path.
+
+---
+
+## 4. Environmental Perturbations & Regime-of-Validity Guards
+
+All perturbations use SI units, execute purely in `F_I` (forces) or `F_CM` (torques), and **must** fail closed (`NumericalError` / `InvalidConfig`) on non-finite states or invalid parameters.
+
+### 4.1 Atmospheric Drag (Exponential Model)
+
+$$\vec v_{\mathrm{rel},I} = \vec v_I - \vec\omega_p \times \vec r_I, \qquad \vec a_{\mathrm{drag},I} = -\frac{1}{2}\rho(h)\frac{C_d A}{m}\|\vec v_{\mathrm{rel},I}\|\vec v_{\mathrm{rel},I}$$
+
+- Altitude $h = \|\vec r_I - \vec R_{p,I}\| - R_{\mathrm{eq}}$.
+- Exponential density: $\rho(h) = \rho_{\mathrm{ref}}\exp(-(h - h_{\mathrm{ref}}) / H)$ for $0 \le h \le h_{\max,\mathrm{cutoff}}$.
+- **Strict vacuum cutoff:** if `enabled == false` (vacuum mode) or $h > h_{\max,\mathrm{cutoff}}$, $\vec a_{\mathrm{drag},I} = \vec 0$ identically (no faint exponential tail).
+- If $h \le 0$ while drag is enabled, report `ImpactOrSingularity` with offending body ID.
+- Optional drag torque about `F_CM`: $\vec\tau_{\mathrm{drag},B} = (\vec r_{\mathrm{cp},S} - \vec r_{\mathrm{cm},S}) \times \mathbf{R}_{IB}(m\vec a_{\mathrm{drag},I})$.
+- Conservation: `linear_momentum`, `angular_momentum`, `orbital_specific_energy`, and `total_mechanical_energy` strictly `DiagnosticOnly` whenever drag is active.
+
+### 4.2 Solar Radiation Pressure (Cannonball + Cylindrical Shadow)
+
+- Reference solar irradiance at `1 AU` (`149597870700.0 m`): **`S_0 = 1361.0 W/m²`** (IAU 2015 Resolution B3).
+- Exact speed of light: **`c = 299792458.0 m/s`**.
+- Reference radiation pressure: **`P_0 = S_0 / c = 4.5398073356468496e-6 N/m²`**.
+- Acceleration (with $\vec d = \vec r_{sc,I} - \vec r_{\odot,I}$):
+  $$\vec a_{\mathrm{SRP},I} = \nu_{\mathrm{shadow}}\, P_0 \left(\frac{1\ \mathrm{AU}}{\|\vec d\|}\right)^2 C_r \frac{A}{m}\,\frac{\vec d}{\|\vec d\|}$$
+  where $C_r \in [0, 2]$ ($1.0$ pure absorber, $2.0$ ideal specular reflector) and $\nu_{\mathrm{shadow}} \in \{0, 1\}$.
+- **Cylindrical umbra check** against occulting body $b$ (center $\vec R_b$, radius $R_b$): let $\hat s = (\vec r_\odot - \vec R_b)/\|\vec r_\odot - \vec R_b\|$ and $\vec p = \vec r_{sc} - \vec R_b$. Spacecraft is in shadow ($\nu_{\mathrm{shadow}} = 0$) iff $\vec p \cdot \hat s < 0$ **and** $\|\vec p - (\vec p\cdot\hat s)\hat s\| < R_b$. (Penumbra transition intentionally deferred; documented explicitly.)
+- Conservation: strictly `DiagnosticOnly` when shadow switching or non-radial force is active.
+
+### 4.3 Gravity-Gradient Torque
+
+$$\vec\tau_{gg,B} = \frac{3\mu}{\|\vec r_B\|^5}\,\vec r_B \times (\mathbf{I}_{\mathrm{cm}}\vec r_B)$$
+
+where $\vec r_B = \mathbf{R}_{IB}(\vec r_{sc,I} - \vec R_{p,I})$.
+- Overflow/underflow-safe scaling: compute $\hat r_B = \vec r_B / r$ and `mag = safe_scaled_mu_over_r2(3.0 * mu, 1.0, r)` divided by `r` via exponent-balanced `frexp`/`ldexp`, returning $\mathrm{mag}\,\hat r_B \times (\mathbf{I}_{\mathrm{cm}}\hat r_B)$ (avoids `r^5` overflow!).
+- Exact invariants: zero torque for spherical inertia ($\mathbf{I} = I\mathbf{E}_3$) and when $\vec r_B$ aligns with any principal axis.
+- Conservation: external torque makes `spin_angular_momentum_inertial` strictly `DiagnosticOnly`.
+
+---
+
+## 5. Conservation Telemetry Classification Matrix
+
+| Scenario | `linear_momentum` | `spin_angular_momentum_i` | `rotational_kinetic_energy` | `orbital_specific_energy` | `total_mechanical_energy` |
+| --- | --- | --- | --- | --- | --- |
+| Torque-free `ConstantInertia` + RWA (zero ext torque) | `DiagnosticOnly` (if gravity) | `ConservedCheck` (system `I*w + h_w`) | `DiagnosticOnly` (motor work exchanges KE) | `ConservedCheck` (if static central) | `DiagnosticOnly` |
+| `ControlVolumeVariableMass` with active burn | `DiagnosticOnly` | `DiagnosticOnly` | `DiagnosticOnly` | `DiagnosticOnly` | `DiagnosticOnly` |
+| PD attitude controller (ideal external torque) | `DiagnosticOnly` | `DiagnosticOnly` | `DiagnosticOnly` | unchanged by torque | `DiagnosticOnly` |
+| Atmospheric drag active | `DiagnosticOnly` | `DiagnosticOnly` | `DiagnosticOnly` | `DiagnosticOnly` | `DiagnosticOnly` |
+| SRP with shadow switching | `DiagnosticOnly` | `DiagnosticOnly` | `DiagnosticOnly` | `DiagnosticOnly` | `DiagnosticOnly` |
+| Gravity-gradient torque active | `DiagnosticOnly` | `DiagnosticOnly` | `DiagnosticOnly` | `DiagnosticOnly` | `DiagnosticOnly` |
+
+---
+
+## 6. Vertical-Slice Implementation Plan
+
+```text
+physics/
+├── dynamics/
+│   ├── control_volume_rotational.hpp  # Phase 4A: J_nozzle, I_dot*w, jet-damping ODE
+│   └── actuated_rigid_body_state.hpp  # Phase 4B: 13 + N_tanks + N_wheels state
+├── actuators/
+│   ├── reaction_wheel.hpp             # Phase 4B: RWA momentum exchange & saturation
+│   ├── pd_attitude_controller.hpp     # Phase 4B: shortest-arc quaternion PD controller
+│   └── rcs_allocator.hpp              # Phase 4B: directional RCS thruster-group allocator
+└── perturbations/
+    ├── atmospheric_drag.hpp           # Phase 4C: exponential drag + vacuum cutoff
+    ├── solar_radiation_pressure.hpp   # Phase 4C: cannonball SRP + cylindrical shadow
+    └── gravity_gradient.hpp           # Phase 4C: overflow-safe tau_gg
+
+simulation/
+└── actuated_6dof_runner.hpp           # Phase 4D: coupled runner + telemetry + snapshots
+
+tests/
+├── analytical/
+│   ├── test_jet_damping.cpp           # Phase 4A: Vector 4A
+│   ├── test_actuators_6dof.cpp        # Phase 4B: Vectors 4B–4C + RCS
+│   └── test_perturbations.cpp         # Phase 4C: Vectors 4D–4F
+└── numerical/
+    └── test_phase4_coupled.cpp        # Phase 4D: end-to-end convergence & saturation
+```
+
+---
+
+## 7. Tool-Verified Analytical Test Vectors
+
+All values cross-verified in parallel via **Wolfram Cloud** (17-digit working precision, including symbolic `DSolve`) and **Python 3.14** (`float64`), agreeing to `>= 15` significant digits.
+
+### Vector 4A — Variable-Mass Rotational Jet Damping
+
+Parameters: dry inertia $I_d = 100\ \mathrm{kg\cdot m^2}$, initial propellant $m_0 = 50\ \mathrm{kg}$ at transverse radius $r_t = 1\ \mathrm{m}$, nozzle exit radius $r_e = 2\ \mathrm{m}$, constant burn rate $\dot m_e = 0.5\ \mathrm{kg/s}$, initial spin $\omega_0 = 0.1\ \mathrm{rad/s}$, duration $t = 40\ \mathrm{s}$.
+- Closed-form solution: $\omega(t) = \omega_0 (I(t)/I_0)^{(r_e/r_t)^2 - 1} = 0.1\,((300 - t)/300)^3$ (verified symbolically by Wolfram `DSolve`).
+- At $t = 40\ \mathrm{s}$: **`omega(40) = 0.06509629629629630 rad/s`** (Python RK4 cross-check `rel = 8.528e-16`).
+- Pure jet-damping limit ($r_t = 0$, $I_0 = 100$): **`omega_pure(40) = 0.1 * exp(-0.8) = 0.04493289641172216 rad/s`**.
+- Same-radius limit ($r_e = r_t$): **`omega(t) = 0.1 rad/s`** identically.
+- Zero-nozzle-radius limit ($r_e = 0$): **`I(t) * omega(t) = I_0 * omega_0`** identically.
+
+### Vector 4B — Reaction Wheel Exchange & Conservation
+
+Parameters: $I_{\mathrm{sc},z} = 400\ \mathrm{kg\cdot m^2}$, constant motor torque on spacecraft $\tau_{\mathrm{rw},z} = +0.2\ \mathrm{N\cdot m}$ for $t = 10\ \mathrm{s}$, $h_w(0) = 0$, $\omega_z(0) = 0$.
+- Exact result: **`omega_z(10) = 0.005 rad/s`**, **`h_w_z(10) = -2.0 N·m·s`**, **`L_sys_z = 0.0 N·m·s`** (`<= 1e-12` relative drift).
+- Saturation check: once $|h_w| = h_{\max}$, commands pushing further saturate cleanly with zero net torque and preserve `L_sys`.
+
+### Vector 4C — PD Shortest-Arc Quaternion Attitude Tracking
+
+- `q_bi` and `-q_bi` produce **identical** control torque $\vec\tau_{\mathrm{ctrl},B}$ (`<= 1e-15`).
+- With non-zero gains $K_p, K_d > 0$ on torque-free rigid body, attitude error converges monotonically toward $q_{\mathrm{des}}$ without unwinding (`> pi` rotation forbidden).
+
+### Vector 4D — Atmospheric Drag
+
+Parameters: $\rho = 3.725\times 10^{-12}\ \mathrm{kg/m^3}$, $v_{\mathrm{rel}} = 7668.6\ \mathrm{m/s}$, $C_d = 2.2$, $A = 4.0\ \mathrm{m^2}$, $m = 500.0\ \mathrm{kg}$.
+- Exact acceleration: **`a_drag = -1.927707422968800e-6 m/s²`** (opposing $\vec v_{\mathrm{rel}}$).
+- Vacuum / above-cutoff limit: strictly **`0.0 m/s²`** identically.
+
+### Vector 4E — Solar Radiation Pressure (Cannonball + Cylindrical Shadow)
+
+Parameters: `1 AU` distance, $S_0 = 1361.0\ \mathrm{W/m^2}$, $c = 299792458.0\ \mathrm{m/s}$, $C_r = 1.4$, $A = 10.0\ \mathrm{m^2}$, $m = 500.0\ \mathrm{kg}$.
+- Reference pressure: **`P_0 = 4.539807335646850e-6 N/m²`**.
+- Unshadowed acceleration: **`a_SRP = 1.271146053981118e-7 m/s²`** (away from Sun).
+- Inside Earth cylindrical umbra: strictly **`0.0 m/s²`** identically.
+
+### Vector 4F — Gravity-Gradient Torque
+
+Parameters: DE440 Earth $\mu = 3.98600435507\times 10^{14}\ \mathrm{m^3/s^2}$, $r = 7.0\times 10^6\ \mathrm{m}$, $\vec r_B = (r/\sqrt{2}, r/\sqrt{2}, 0)$, $\mathbf{I}_{\mathrm{cm}} = \mathrm{diag}(100, 250, 300)\ \mathrm{kg\cdot m^2}$.
+- Exact torque: **`tau_gg = (0, 0, 2.614725888894315e-4) N·m`**.
+- Spherical inertia or principal-axis alignment: strictly **`0.0 N·m`** identically.
+
+---
+
+## 8. Phase 4 Definition of Done
+
+1. Phase 1–3 APIs and all 16 existing `CTest` targets remain intact and green.
+2. Vertical slices 4A–4D pass locally and across `windows-msvc`, `linux-gcc`, `linux-clang`, `linux-sanitizers`, and `docs-check` CI.
+3. Vectors 4A–4F pass within documented tolerances; all non-conservative / variable-mass quantities are tagged `DiagnosticOnly` accurately.
+4. `quasi_steady_no_internal_swirl` assumption and cylindrical-umbra approximation are documented in code and snapshot metadata.
+
+---
+
+## 9. References
+
+- Thomson, W. T. (1966), *Equations of Motion for the Variable Mass Body*, AIAA Journal.
+- Eke, F. O. & Mao, T.-C. (2002), *On the Dynamics of Variable Mass Systems*, Int. J. Mech. Eng. Education.
+- IAU 2015 Resolution B3 (Nominal Solar Constant `S_0 = 1361 W/m²`).
+- Vallado, D. A., *Fundamentals of Astrodynamics and Applications* (4th ed., atmospheric drag, SRP cylindrical shadow, gravity-gradient torque).

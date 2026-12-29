@@ -41,7 +41,9 @@ Completed deliverables:
 - Phase 3C (`9ff605b`): independent `PrescribedMultiBodyRunner` (`F_I` frame shift + central-body inertial acceleration restoration, static vs dynamic conservation tags, moving-provider guard) and `ClosedNBodyRunner` (sorted deterministic body ordering, pairwise Newton 3rd law, `run_rk4` / `run_rk45`, simultaneous `P`/`L`/`E` conservation, canonical collision pair IDs), with consistent failure-snapshot `epoch_tdb`, `derived_telemetry_valid`, and non-recursive derived-telemetry recomputation.
 - Verified Vectors 3A–3F locally and in remote CI (16/16 `CTest`). GUI, 3D viewport, and Open CASCADE remain deferred.
 
-## Phase 4 — Variable-Mass Rotational Control-Volume & Perturbations (Level 2 Complete)
+## Phase 4 — Variable-Mass Rotational Control-Volume & Perturbations (Specification Draft v0.1)
+
+Draft normative spec: [PHASE4-SPEC.md](PHASE4-SPEC.md) (no Phase 4 code implemented yet).
 
 Deliverables:
 - Complete open-system variable-mass rotational control-volume dynamics ($\dot{\mathbf{I}}_{\mathrm{cm}}\vec\omega_B$ + ejected-mass angular-momentum flux / jet-damping terms), replacing Phase 2's `quasi_static_inertia` approximation.
