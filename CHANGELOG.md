@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Phase 4 specification Draft v0.1 ([docs/PHASE4-SPEC.md](docs/PHASE4-SPEC.md)) defining open-system variable-mass rotational control-volume dynamics (jet damping & inertia-rate terms), reaction wheel momentum exchange & saturation, shortest-arc PD quaternion controller, directional RCS allocation, exponential atmospheric drag, cannonball SRP with cylindrical shadow (IAU 2015 `S_0 = 1361 W/m²`), overflow-safe gravity-gradient torque, vertical slices 4A–4D, and Wolfram + Python verified Vectors 4A–4F.
+- Phase 4 specification Draft v0.1 ([docs/PHASE4-SPEC.md](docs/PHASE4-SPEC.md)) defining normative open-system variable-mass rotational control-volume balance (positive outflow vs negative mass derivative, body-frame `I_dot_cm,B`, finite-area circular uniform nozzle tensor `J_nozzle` with explicit point-exit limit, fidelity boundary table), reaction wheel torque vs momentum limits, deterministic 180° shortest-arc PD quaternion controller, directional RCS allocation, exponential atmospheric drag, cannonball SRP with cylindrical shadow (IAU 2015 `S_0 = 1361 W/m²`), overflow-safe gravity-gradient torque, vertical slices 4A–4D, Phase 4A acceptance invariants + angular-momentum balance residual test, and Wolfram + Python verified Vectors 4A–4F.
 - Initial repository scaffold (`.editorconfig`, `.gitattributes`, `.gitignore`, `.github/` templates, `docs-check` workflow).
 - Product & Technical Specification v0.1 ([docs/SPEC-v0.1.md](docs/SPEC-v0.1.md)).
 - Architecture boundary and dependency evaluation document ([docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)).

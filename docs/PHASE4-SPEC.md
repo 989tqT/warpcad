@@ -1,6 +1,6 @@
 # warpCAD Phase 4 Specification — Variable-Mass Rotational Control-Volume Dynamics, Actuators & Environmental Perturbations
 
-- Status: Draft v0.1 (specification for review; no Phase 4 code implemented yet)
+- Status: Draft v0.1 (revised — normative rotational balance, finite-area circular nozzle tensor, fidelity boundary, RWA/180°-quaternion/transition contracts, and Phase 4A acceptance + residual tests added; ready for line-by-line review)
 - Prerequisite: Phase 3 formally closed at commit `4148fe3` (5/5 remote CI checks passing, 16/16 `CTest` targets)
 - Scope: headless C++20 open-system variable-mass rotational control-volume dynamics (jet damping & inertia-rate terms), reaction wheel assembly (RWA) angular-momentum exchange, PD quaternion-error attitude control, RCS thruster-group allocation, atmospheric drag, solar radiation pressure (SRP) with cylindrical shadow, and gravity-gradient torque. Zero GUI, Qt, Open CASCADE, or 3D rendering dependencies.
 - Compatibility rule: Phase 1 (`State7`, `SimulationRunner`), Phase 2 (`SpacecraftAssembly`, `AugmentedState`, `RigidBodyRunner`), and Phase 3 (`SplitEpoch`, `IEphemerisProvider`, `multi_body_gravity.hpp`, `PrescribedMultiBodyRunner`, `ClosedNBodyRunner`) APIs and tests remain intact.
@@ -12,7 +12,7 @@
 
 Included:
 - Open-system variable-mass rotational control-volume dynamics mode (`ControlVolumeVariableMass`) alongside Phase 2's `ConstantInertia` and `QuasiStaticInertia` modes.
-- Explicit nozzle exit geometry (`exit_pos_in_s_m`) and jet-damping tensor $\mathbf{J}_{\mathrm{nozzle},k}$ separated from propellant tank inertia rate $\dot{\mathbf{I}}_{\mathrm{cm}}$.
+- Explicit nozzle exit geometry (`exit_pos_in_s_m`, `exit_axis_in_s`, `exit_radius_m`) and finite-area uniform circular exit-plane tensor $\mathbf{J}_{\mathrm{nozzle},k}$ (reducing to explicitly labeled point-exit $\mathbf{J}_{\mathrm{point},k}$ when `exit_radius_m == 0`) separated from propellant tank inertia rate $\dot{\mathbf{I}}_{\mathrm{cm},B}$.
 - Reaction wheel assembly (RWA) state augmentation (`h_w_i` wheel angular momentum along declared spin axes) with torque-rate and momentum-saturation clamps.
 - Attitude control modes: open-loop torque, PD shortest-arc quaternion-error tracking (handling `q` / `-q` double cover), and torque saturation.
 - RCS thruster-group wrench allocation (deterministic mapping from commanded body torque to active RCS mounts, clamped to `[0, 1]` throttle).
@@ -30,32 +30,60 @@ Explicit non-goals for Phase 4:
 
 ## 2. Open-System Variable-Mass Rotational Control-Volume Equation
 
-### 2.1 Reynolds Transport Theorem Derivation (Instantaneous `F_CM`)
+### 2.1 Sign Convention & Normative Body-Frame Balance (`F_CM`)
 
-Apply angular-momentum balance to the open control volume $\Omega(t)$ enclosing the spacecraft instantaneously centered at $\vec r_{\mathrm{cm}}$ (`F_CM`):
+Define both mass-rate symbols explicitly and keep them fixed across Phase 4:
+- **Body propellant mass derivative:** $\dot m_k \le 0$ (`kg/s`, negative while burning).
+- **Positive mass outflow rate:** $\dot m_{e,k} = -\dot m_k = \|\vec F_{k,B}\| / (I_{\mathrm{sp},k} g_0) \ge 0$ (`kg/s`, positive while burning).
+- **Inertia-tensor rate $\dot{\mathbf{I}}_{\mathrm{cm},B}$:** time derivative of the inertia tensor about the **instantaneous CoM**, expressed strictly in **body coordinates `F_CM`** (`kg·m²/s`), **not** the inertial derivative (the $\vec\omega_B \times (\mathbf{I}_{\mathrm{cm},B}\vec\omega_B)$ term captures frame rotation).
+- **Nozzle exit tensor $\mathbf{J}_{\mathrm{nozzle},k}$:** positive semidefinite second-moment tensor (`m²`, so $\dot m_{e,k}\mathbf{J}_{\mathrm{nozzle},k}$ has units `kg·m²/s`) about the **instantaneous CoM**, expressed in `F_CM`.
 
-$$\frac{d\vec H_{\mathrm{sys}}}{dt} = \mathbf{I}_{\mathrm{cm}}\dot{\vec\omega}_B + \vec\omega_B \times (\mathbf{I}_{\mathrm{cm}}\vec\omega_B) + \dot{\mathbf{I}}_{\mathrm{cm}}\vec\omega_B + \dot{\vec h}_{\mathrm{rel}} + \int_{\partial\Omega_{\mathrm{out}}} \vec r \times (\vec\omega_B \times \vec r + \vec v_{\mathrm{rel}})\,(\rho \vec v_{\mathrm{rel}}\cdot\vec n)\,dA = \sum \vec\tau_{\mathrm{ext},B}$$
+Apply angular-momentum balance (Reynolds Transport Theorem) to the open control volume $\Omega(t)$ enclosing the spacecraft instantaneously centered at $\vec r_{\mathrm{cm}}$ (`F_CM`):
 
-Assumptions for `ControlVolumeVariableMass` (**must be exposed in telemetry metadata**):
-- **Quasi-steady symmetric drain (`no_internal_swirl`):** $\vec h_{\mathrm{rel}} = \int_\Omega \vec r \times \vec v_{\mathrm{rel}}\,\rho\,dV = \vec 0$ and $\dot{\vec h}_{\mathrm{rel}} = \vec 0$.
-- **Lumped nozzle exit plane:** for each active engine $k$ with positive exhaust mass flow $\dot m_{e,k} = -\dot m_k = \|\vec F_{k,B}\| / (I_{\mathrm{sp},k} g_0) > 0$ exiting at CoM-relative position $\vec r_{e,k} = \vec r_{\mathrm{exit},k,S} - \vec r_{\mathrm{cm},S}$, the outgoing rigid-body-entrainment angular-momentum flux is:
-  $$\dot m_{e,k}\,\vec r_{e,k}\times(\vec\omega_B\times\vec r_{e,k}) = \dot m_{e,k}\,\mathbf{J}_{\mathrm{nozzle},k}\,\vec\omega_B, \qquad \mathbf{J}_{\mathrm{nozzle},k} = (\vec r_{e,k}\cdot\vec r_{e,k})\mathbf{E}_3 - \vec r_{e,k}\vec r_{e,k}^T$$
+$$\mathbf{I}_{\mathrm{cm},B}\dot{\vec\omega}_B + \vec\omega_B \times (\mathbf{I}_{\mathrm{cm},B}\vec\omega_B) + \dot{\mathbf{I}}_{\mathrm{cm},B}\vec\omega_B + \sum_k \dot m_{e,k}\,\mathbf{J}_{\mathrm{nozzle},k}\,\vec\omega_B + \dot{\vec h}_{\mathrm{rel}} = \sum_k \vec\tau_{\mathrm{thrust},k} + \vec\tau_{\mathrm{rw},B} + \vec\tau_{\mathrm{ext},B}$$
+
+### 2.2 Finite-Area Circular Nozzle-Exit Tensor $\mathbf{J}_{\mathrm{nozzle},k}$
+
+General surface-integral definition over nozzle exit plane $\partial\Omega_{\mathrm{out},k}$ (with CoM-relative position $\vec r$):
+
+$$\mathbf{J}_{\mathrm{nozzle},k} = \frac{1}{\dot m_{e,k}}\int_{\partial\Omega_{\mathrm{out},k}} \left[(\vec r\cdot\vec r)\mathbf{E}_3 - \vec r\vec r^T\right] (\rho\vec v_{\mathrm{rel}}\cdot\vec n)\,dA$$
+
+Phase 4 implements the **uniform axisymmetric circular exit-plane model** with exit-plane center offset $\vec r_{e,k} = \vec r_{\mathrm{exit},k,S} - \vec r_{\mathrm{cm},S}$ (`m`), unit nozzle axis $\hat n_{k,B}$ (`1`), and exit radius $R_{N,k} \ge 0$ (`m`):
+
+$$\mathbf{J}_{\mathrm{nozzle},k} = \underbrace{\left[(\vec r_{e,k}\cdot\vec r_{e,k})\mathbf{E}_3 - \vec r_{e,k}\vec r_{e,k}^T\right]}_{\mathbf{J}_{\mathrm{point},k}} + \underbrace{\frac{R_{N,k}^2}{4}\left(\mathbf{E}_3 + \hat n_{k,B}\hat n_{k,B}^T\right)}_{\mathbf{J}_{\mathrm{area},k}}$$
+
+For a nozzle aligned with the first body axis ($\hat n_{k,B} = [1, 0, 0]^T$, $\vec r_{e,k} = [\ell, 0, 0]^T$):
+
+$$\mathbf{J}_{\mathrm{nozzle},k} = \begin{bmatrix} R_{N,k}^2/2 & 0 & 0 \\ 0 & \ell^2 + R_{N,k}^2/4 & 0 \\ 0 & 0 & \ell^2 + R_{N,k}^2/4 \end{bmatrix}$$
+
+- When `exit_radius_m > 0`, damping acts about **all three axes** (including roll/spin damping $\frac{1}{2}\dot m_e R_N^2\omega_x$).
+- When `exit_radius_m == 0`, the model reduces to the explicitly labeled **point-exit approximation** $\mathbf{J}_{\mathrm{point},k}$ — it must **not** be presented as finite-area nozzle geometry.
 - **Effective thrust torque:** moving $-\dot m_{e,k}(\vec r_{e,k}\times\vec v_{\mathrm{rel},k})$ to the RHS yields $\vec\tau_{\mathrm{thrust},k} = \vec r_{e,k}\times\vec F_{k,B}$, matching [PHYSICS-CONVENTIONS.md](PHYSICS-CONVENTIONS.md) Section 4 without double-counting thrust.
 
-### 2.2 Governing Rotational ODE (`ControlVolumeVariableMass`)
+### 2.3 Normative ODE (`ControlVolumeVariableMass`, $\dot{\vec h}_{\mathrm{rel}} = \vec 0$)
 
-$$\mathbf{I}_{\mathrm{cm}}\dot{\vec\omega}_B = \sum_k \vec\tau_{\mathrm{thrust},k} + \vec\tau_{\mathrm{rw},B} + \vec\tau_{\mathrm{ext},B} - \vec\omega_B\times(\mathbf{I}_{\mathrm{cm}}\vec\omega_B) - \left(\dot{\mathbf{I}}_{\mathrm{cm}} + \sum_k \dot m_{e,k}\,\mathbf{J}_{\mathrm{nozzle},k}\right)\vec\omega_B$$
+Solving for $\dot{\vec\omega}_B$ under `quasi_steady_no_internal_swirl`:
+
+$$\mathbf{I}_{\mathrm{cm},B}\dot{\vec\omega}_B = \sum_k \vec\tau_{\mathrm{thrust},k} + \vec\tau_{\mathrm{rw},B} + \vec\tau_{\mathrm{ext},B} - \vec\omega_B\times(\mathbf{I}_{\mathrm{cm},B}\vec\omega_B) - \left(\dot{\mathbf{I}}_{\mathrm{cm},B} + \sum_k \dot m_{e,k}\,\mathbf{J}_{\mathrm{nozzle},k}\right)\vec\omega_B$$
+
+Fidelity boundary (**must be surfaced in telemetry metadata and docs**):
+
+| Category | Items |
+| --- | --- |
+| **Included** | Rigid Euler term $\vec\omega_B\times(\mathbf{I}_{\mathrm{cm},B}\vec\omega_B)$; analytical body-frame $\dot{\mathbf{I}}_{\mathrm{cm},B}\vec\omega_B$ about instantaneous CoM; uniform axisymmetric circular finite-area nozzle flux $\dot m_{e,k}\mathbf{J}_{\mathrm{nozzle},k}\vec\omega_B$ (or labeled point-exit when $R_N = 0$); effective thrust torque $\vec r_{e,k}\times\vec F_{k,B}$. |
+| **Deliberately omitted** | Internal relative-flow angular momentum $\vec h_{\mathrm{rel}}$ and $\dot{\vec h}_{\mathrm{rel}}$ (internal swirl, asymmetric tank-drain internal Coriolis flow); liquid sloshing; non-uniform / turbulent exit velocity profiles; nozzle swirl vanes; boundary-layer/acoustic effects. |
+| **Diagnostics only** | `spin_angular_momentum_inertial` and `rotational_kinetic_energy` during any burn (`DiagnosticOnly`; never claim closed conservation guarantees). |
 
 Sign-consistency invariants:
-- Mass shed at the same transverse radius as the nozzle ($r_e = r_t$) gives $\dot I + \dot m_e r_e^2 = -\dot m_e r_t^2 + \dot m_e r_t^2 = 0 \implies \dot\omega = 0$ (remaining mass keeps its spin rate).
-- Propellant sitting at the CoM ($\dot I = 0$) exhausting through a nozzle at radius $L_n$ gives $I\dot\omega + \dot m_e L_n^2\omega = 0$ (strictly dissipative jet damping).
-- Mass dumped at the CoM ($r_e = 0$) gives $I\dot\omega + \dot I\omega = 0 \implies I\omega = \text{const}$ (angular-momentum conservation).
+- Paired removal ($\dot{\mathbf{I}}_{\mathrm{cm},B} = -\dot m_e \mathbf{J}_{\mathrm{nozzle}}$) with zero external torque gives $\dot{\vec\omega}_B = \vec 0$ identically.
+- Propellant sitting at the CoM ($\dot{\mathbf{I}}_{\mathrm{cm},B} = 0$) exhausting through a nozzle gives strictly dissipative jet damping $\mathbf{I}\dot{\vec\omega} = -\dot m_e\mathbf{J}_{\mathrm{nozzle}}\vec\omega$.
+- Mass dumped straight through the CoM ($\mathbf{J}_{\mathrm{nozzle}} = 0$) gives $\mathbf{I}\dot{\vec\omega} + \dot{\mathbf{I}}\vec\omega = \vec 0$ ($\mathbf{I}\vec\omega = \text{const}$).
 
-### 2.3 Analytical $\dot{\mathbf{I}}_{\mathrm{cm}}$ Calculation & Moving-CoM Residual
+### 2.4 Analytical $\dot{\mathbf{I}}_{\mathrm{cm},B}$ & Numerical Transitions
 
-- $\dot{\mathbf{I}}_{\mathrm{cm}}$ must be computed **analytically** from per-tank $\dot m_i$, tank fill model (`fixed_centroid_lumped` or `axial_settled`), and instantaneous CoM velocity $\dot{\vec r}_{\mathrm{cm},S}$ (reusing Phase 2D's `evaluate_com_velocity_in_s()`), not via casual finite differences.
-- For `axial_settled` asymmetric tanks, the internal moving-CoM Coriolis/relative-flow term $\dot{\vec h}_{\mathrm{rel}}$ is explicitly **not** modeled in Phase 4 (`quasi_steady_no_internal_swirl`). Conservation of spin angular momentum is therefore tagged `DiagnosticOnly` whenever engines burn in `ControlVolumeVariableMass` mode.
-- Wait-free boundary rule: `exit_pos_in_s_m` is an explicit optional field on nozzle/thruster definitions defaulting to `position_in_s` when omitted; callers must not conflate nozzle throat/exit plane with gimbal mount when jet-damping torque is evaluated.
+- $\dot{\mathbf{I}}_{\mathrm{cm},B}$ must be computed **analytically** from per-tank $\dot m_i$, tank fill model (`fixed_centroid_lumped` or `axial_settled`), and instantaneous CoM velocity $\dot{\vec r}_{\mathrm{cm},S}$ (reusing Phase 2D's `evaluate_com_velocity_in_s()`), not via casual finite differences.
+- `exit_pos_in_s_m`, `exit_axis_in_s`, and `exit_radius_m` are explicit fields on nozzle/thruster definitions (`exit_pos_in_s_m` defaults to `position_in_s`, `exit_axis_in_s` defaults to normalized `-direction_in_s` exhaust axis, `exit_radius_m` defaults to `0.0` explicitly marking point-exit mode).
+- **Numerical transition guards:** invalid inertia (`validate_rigid_inertia()` failure: non-symmetric, non-positive-definite, triangle-inequality violation, or non-finite) aborts immediately with `SimStatus::NumericalError`; tank depletion splits smooth RK45 segments per Phase 2D; wheel momentum saturation clamps torque cleanly at boundaries without discarding momentum.
 
 ### 2.4 State Ownership & Extended State Vector
 
@@ -75,18 +103,18 @@ Dimension: `13 + N_tanks + N_wheels`. All fields IEEE-754 `double`, SI units, fi
 
 ### 3.1 Reaction Wheel Assembly (RWA)
 
-Each wheel $w$ has a unit spin axis $\hat a_{w,B}$ in `F_CM`, maximum torque $\tau_{\max,w} > 0$, maximum angular-momentum capacity $h_{\max,w} > 0$, and scalar angular momentum $h_w \in [-h_{\max,w}, h_{\max,w}]$ relative to the spacecraft body (absorbed into rigid spacecraft inertia $\mathbf{I}_{\mathrm{sc}}$):
+Each wheel $w$ has a unit spin axis $\hat a_{w,B}$ in `F_CM`, separate **motor torque limits** $[-\tau_{\max,w}, +\tau_{\max,w}]$ (`tau_max_w > 0`), **rotor angular-momentum limits** $[h_{\min,w}, h_{\max,w}]$ (symmetric $[-h_{\max,w}, +h_{\max,w}]$ by default; explicit asymmetric bounds only when required by the actuator model), and scalar angular momentum $h_w \in [h_{\min,w}, h_{\max,w}]$ relative to the spacecraft body (absorbed into rigid spacecraft inertia $\mathbf{I}_{\mathrm{sc}}$):
 
-$$\mathbf{H}_{\mathrm{sys},B} = \mathbf{I}_{\mathrm{cm}}\vec\omega_B + \sum_{w=1}^{N_w} h_w \hat a_{w,B}$$
+$$\mathbf{H}_{\mathrm{sys},B} = \mathbf{I}_{\mathrm{cm},B}\vec\omega_B + \sum_{w=1}^{N_w} h_w \hat a_{w,B}$$
 
 With commanded motor torque $\tau_{w,\mathrm{cmd}}$ applied **by the wheel onto the spacecraft** (so reaction torque on wheel is $-\tau_{w,\mathrm{cmd}}$):
 
 $$\dot h_w = -\tau_{w,\mathrm{eff}}, \qquad \vec\tau_{\mathrm{rw},B} = \sum_{w=1}^{N_w} \tau_{w,\mathrm{eff}}\,\hat a_{w,B}$$
 
-Saturation rule (one-sided, prevents momentum runaway beyond $\pm h_{\max,w}$):
-- Clamp $\tau_{w,\mathrm{cmd}}$ to $[-\tau_{\max,w}, +\tau_{\max,w}]$.
-- If $h_w \ge h_{\max,w}$ and $\dot h_w > 0$ (i.e. $\tau_{w,\mathrm{eff}} < 0$), clamp $\tau_{w,\mathrm{eff}} = 0$.
-- If $h_w \le -h_{\max,w}$ and $\dot h_w < 0$ (i.e. $\tau_{w,\mathrm{eff}} > 0$), clamp $\tau_{w,\mathrm{eff}} = 0$.
+Saturation rule (prevents momentum runaway beyond $[h_{\min,w}, h_{\max,w}]$):
+- First clamp $\tau_{w,\mathrm{cmd}}$ to motor torque limit $[-\tau_{\max,w}, +\tau_{\max,w}]$.
+- At upper momentum/speed limit ($h_w \ge h_{\max,w}$ and $\dot h_w > 0$, i.e. $\tau_{w,\mathrm{eff}} < 0$), clamp $\tau_{w,\mathrm{eff}} = 0$.
+- At lower momentum/speed limit ($h_w \le h_{\min,w}$ and $\dot h_w < 0$, i.e. $\tau_{w,\mathrm{eff}} > 0$), clamp $\tau_{w,\mathrm{eff}} = 0$.
 - Integration splits or enforces smooth saturation bounds; **never** silently discard excess momentum while leaving $\vec\tau_{\mathrm{rw},B}$ nonzero.
 - In torque-free, constant-inertia mode with zero external torque and zero active engines, $\vec L_{\mathrm{sys},I} = \mathbf{R}_{BI}\mathbf{H}_{\mathrm{sys},B}$ is tagged `ConservedCheck`.
 
@@ -96,7 +124,9 @@ Given desired constant or target attitude $q_{\mathrm{des}}$ (scalar-first unit 
 
 $$q_{\mathrm{err}} = q_{\mathrm{des}}^* \otimes q_{BI}$$
 
-If $q_{\mathrm{err},w} < 0$, negate $q_{\mathrm{err}} \leftarrow -q_{\mathrm{err}}$ to guarantee rotation angle $\theta \le \pi$ and identical control torque for $q_{BI}$ and $-q_{BI}$. Let $\vec e_q = [q_{\mathrm{err},x}, q_{\mathrm{err},y}, q_{\mathrm{err},z}]^T$:
+Canonical sign rule (deterministic double-cover handling, including the **180° boundary**):
+- If $q_{\mathrm{err},w} < 0$, negate $q_{\mathrm{err}} \leftarrow -q_{\mathrm{err}}$ to guarantee rotation angle $\theta \le \pi$.
+- If $q_{\mathrm{err},w} = 0$ (exact 180° rotation), negate $q_{\mathrm{err}} \leftarrow -q_{\mathrm{err}}$ when the first nonzero component among $(q_{\mathrm{err},x}, q_{\mathrm{err},y}, q_{\mathrm{err},z})$ is negative. This guarantees strictly identical torque for $q_{BI}$ and $-q_{BI}$ even at 180°.
 
 $$\vec\tau_{\mathrm{ctrl},B} = -K_p \vec e_q - K_d \vec\omega_B$$
 
@@ -195,14 +225,24 @@ tests/
 
 All values cross-verified in parallel via **Wolfram Cloud** (17-digit working precision, including symbolic `DSolve`) and **Python 3.14** (`float64`), agreeing to `>= 15` significant digits.
 
-### Vector 4A — Variable-Mass Rotational Jet Damping
+### Vector 4A — Variable-Mass Rotational Jet Damping & Acceptance Matrix
 
-Parameters: dry inertia $I_d = 100\ \mathrm{kg\cdot m^2}$, initial propellant $m_0 = 50\ \mathrm{kg}$ at transverse radius $r_t = 1\ \mathrm{m}$, nozzle exit radius $r_e = 2\ \mathrm{m}$, constant burn rate $\dot m_e = 0.5\ \mathrm{kg/s}$, initial spin $\omega_0 = 0.1\ \mathrm{rad/s}$, duration $t = 40\ \mathrm{s}$.
-- Closed-form solution: $\omega(t) = \omega_0 (I(t)/I_0)^{(r_e/r_t)^2 - 1} = 0.1\,((300 - t)/300)^3$ (verified symbolically by Wolfram `DSolve`).
-- At $t = 40\ \mathrm{s}$: **`omega(40) = 0.06509629629629630 rad/s`** (Python RK4 cross-check `rel = 8.528e-16`).
-- Pure jet-damping limit ($r_t = 0$, $I_0 = 100$): **`omega_pure(40) = 0.1 * exp(-0.8) = 0.04493289641172216 rad/s`**.
-- Same-radius limit ($r_e = r_t$): **`omega(t) = 0.1 rad/s`** identically.
-- Zero-nozzle-radius limit ($r_e = 0$): **`I(t) * omega(t) = I_0 * omega_0`** identically.
+1. **Point-exit paired mass-removal ODE:** dry inertia $I_d = 100\ \mathrm{kg\cdot m^2}$, initial propellant $m_0 = 50\ \mathrm{kg}$ at transverse radius $r_t = 1\ \mathrm{m}$, nozzle exit radius $r_e = 2\ \mathrm{m}$ ($R_N = 0$), constant outflow $\dot m_e = 0.5\ \mathrm{kg/s}$, initial spin $\omega_0 = 0.1\ \mathrm{rad/s}$, duration $t = 40\ \mathrm{s}$.
+   - Closed-form solution: $\omega(t) = \omega_0 (I(t)/I_0)^{(r_e/r_t)^2 - 1} = 0.1\,((300 - t)/300)^3$ (Wolfram `DSolve`).
+   - At $t = 40\ \mathrm{s}$: **`omega(40) = 0.06509629629629630 rad/s`** (Python RK4 cross-check `rel = 8.528e-16`).
+   - Pure jet-damping limit ($r_t = 0$, $I_0 = 100$, $R_N = 0$): **`omega_pure(40) = 0.1 * exp(-0.8) = 0.04493289641172216 rad/s`**.
+2. **Finite-area circular exit plane** ($\hat n_B = [1, 0, 0]^T$, $\ell = 2.0\ \mathrm{m}$, $R_N = 0.8\ \mathrm{m}$, $\dot m_e = 0.5\ \mathrm{kg/s}$, $t = 40\ \mathrm{s}$):
+   - Wolfram exact area integrals: $J_{xx} = R_N^2/2 = 0.32\ \mathrm{m^2}$, $J_{yy} = J_{zz} = \ell^2 + R_N^2/4 = 4.16\ \mathrm{m^2}$.
+   - Transverse damping ($I_{zz} = 100$, $\omega_0 = 0.1$): **`omega_z(40) = 0.04351780592663567 rad/s`**.
+   - Axial spin damping ($I_{xx} = 20$, $\omega_0 = 0.5$): **`omega_x(40) = 0.3630745185368455 rad/s`**.
+3. **Mandatory Phase 4A acceptance invariants:**
+   - **Zero mass flow** ($\dot m_e = 0$): variable-mass terms vanish identically; recovers exact Phase 2 rigid-body Euler dynamics.
+   - **Zero angular velocity** ($\vec\omega_B = \vec 0$): velocity-dependent variable-mass rotational terms vanish identically.
+   - **Paired inertia removal & exit flux** ($\dot{\mathbf{I}}_{\mathrm{cm},B} = -\dot m_e\mathbf{J}_{\mathrm{nozzle}}$, zero external torque): $\dot{\vec\omega}_B = \vec 0$ identically.
+   - **Constant $I$, constant $\dot m_e > 0$, single principal axis**: matches analytical exponential decay for both point-exit and finite-area nozzle radius.
+4. **Independent inertial angular-momentum balance residual** (independent of ODE solver):
+   $$\vec R = \mathbf{R}_{BI}(T)\mathbf{I}_{\mathrm{cm},B}(T)\vec\omega_B(T) - \mathbf{R}_{BI}(0)\mathbf{I}_{\mathrm{cm},B}(0)\vec\omega_B(0) + \int_0^T \sum_k \dot m_{e,k}\,\mathbf{R}_{BI}(t)\mathbf{J}_{\mathrm{nozzle},k}(t)\vec\omega_B(t)\,dt - \int_0^T \mathbf{R}_{BI}(t)\vec\tau_{\mathrm{ext},B}(t)\,dt$$
+   Pass criterion: $\|\vec R\| / \|\vec H(0)\| \le 10^{-11}$ (analytical reference residual `8.882e-16` in Python).
 
 ### Vector 4B — Reaction Wheel Exchange & Conservation
 
@@ -212,7 +252,7 @@ Parameters: $I_{\mathrm{sc},z} = 400\ \mathrm{kg\cdot m^2}$, constant motor torq
 
 ### Vector 4C — PD Shortest-Arc Quaternion Attitude Tracking
 
-- `q_bi` and `-q_bi` produce **identical** control torque $\vec\tau_{\mathrm{ctrl},B}$ (`<= 1e-15`).
+- `q_bi` and `-q_bi` produce **identical** control torque $\vec\tau_{\mathrm{ctrl},B}$ (`<= 1e-15`), **including exact 180° rotation** ($q_{\mathrm{err},w} = 0$).
 - With non-zero gains $K_p, K_d > 0$ on torque-free rigid body, attitude error converges monotonically toward $q_{\mathrm{des}}$ without unwinding (`> pi` rotation forbidden).
 
 ### Vector 4D — Atmospheric Drag
