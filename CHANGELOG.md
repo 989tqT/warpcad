@@ -37,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Phase 4A nozzle-axis default hardening: changed `NozzleExitFluxSpec::exit_axis_in_s` default to `{0, 0, 0}` so finite-area nozzles fail closed with `InvalidInput` instead of silently assuming `+x`; added `from_thruster_direction()` helper deriving exhaust axis `-thrust_dir_in_s` and regression tests.
 - Phase 4A residual test fix: updated `test_independent_inertial_angular_momentum_residual()` in `test_jet_damping.cpp` to evolve wheel momentum physically (`h_w(t) = h_w0 - tau_rw * t`), verify the total bus+wheel inertial angular-momentum residual (internal `tau_rw` cancels identically), and compute nozzle flux torque independently from first principles instead of reusing `compute_nozzle_exit_tensor()` / `flux_torque_b`.
 - Phase 3 documentation closure: updated `README.md`, `docs/ROADMAP.md`, and `docs/PHASE3-SPEC.md` to mark Phase 3A–3C complete at commit `9ff605b` (16 `CTest` targets, 5/5 CI checks green).
 - Phase 3C snapshot epoch consistency: initialized `PrescribedMultiBodySnapshot::epoch_tdb` from validated `cfg_.epoch_tdb0` in `init()` and synchronized `epoch_tdb` via `sync_snapshot_epoch()` across `run_until()` failure, `refresh_telemetry()` success, and `refresh_telemetry()` failure paths; added `epoch_tdb` assertions to initial-impact and `MaxStepsExceeded` tests.

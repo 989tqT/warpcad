@@ -25,10 +25,18 @@ enum class NozzleModelKind {
 
 // nozzle exit geometry and positive mass outflow rate (m_dot_e = -m_dot >= 0)
 struct NozzleExitFluxSpec {
-    math::Vec3 exit_pos_in_s_m{};          // nozzle exit plane center in f_s (m)
-    math::Vec3 exit_axis_in_s{1.0, 0.0, 0.0}; // exhaust axis direction in f_s
-    double exit_radius_m = 0.0;            // 0 = point-exit approximation; > 0 = uniform circular exit
-    double mass_outflow_kg_s = 0.0;        // m_dot_e >= 0 (kg/s, strictly positive when burning)
+    math::Vec3 exit_pos_in_s_m{};   // nozzle exit plane center in f_s (m)
+    math::Vec3 exit_axis_in_s{};    // exhaust axis in f_s; must be nonzero when exit_radius_m > 0
+    double exit_radius_m = 0.0;     // 0 = point-exit approximation; > 0 = uniform circular exit
+    double mass_outflow_kg_s = 0.0; // m_dot_e >= 0 (kg/s, strictly positive when burning)
+
+    // derive exhaust axis from thruster force direction (-thrust_dir_in_s)
+    static constexpr NozzleExitFluxSpec from_thruster_direction(const math::Vec3& exit_pos_s_m,
+                                                                const math::Vec3& thrust_dir_s,
+                                                                double exit_radius,
+                                                                double mass_outflow) {
+        return {exit_pos_s_m, -thrust_dir_s, exit_radius, mass_outflow};
+    }
 };
 
 struct NozzleTensorResult {

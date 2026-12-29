@@ -376,6 +376,24 @@ void test_validation_guards() {
                     phys::ControlVolumeStatus::InvalidInput,
                 "reject zero exit_axis_in_s when exit_radius_m > 0");
 
+    // omitting exit_axis_in_s must fail closed when exit_radius_m > 0 (no silent +x assumption)
+    phys::NozzleExitFluxSpec omitted_axis;
+    omitted_axis.exit_pos_in_s_m = {1.0, 0.0, 0.0};
+    omitted_axis.exit_radius_m = 0.5;
+    omitted_axis.mass_outflow_kg_s = 0.5;
+    expect_true(phys::compute_nozzle_exit_tensor(omitted_axis, {}).status ==
+                    phys::ControlVolumeStatus::InvalidInput,
+                "reject omitted default exit_axis_in_s when exit_radius_m > 0");
+
+    // factory derives exhaust axis as -thrust_dir_in_s
+    const auto from_thr = phys::NozzleExitFluxSpec::from_thruster_direction(
+        {2.0, 0.0, 0.0}, {-1.0, 0.0, 0.0}, 0.8, 0.5);
+    const auto nt_thr = phys::compute_nozzle_exit_tensor(from_thr, {0.0, 0.0, 0.0});
+    expect_true(nt_thr.ok && nt_thr.model_kind == phys::NozzleModelKind::UniformCircularFiniteArea,
+                "from_thruster_direction produces valid finite-area tensor");
+    expect_rel_near(nt_thr.j_nozzle_m2(0, 0), 0.32, 1e-15, "from_thruster_direction j_xx");
+    expect_rel_near(nt_thr.j_nozzle_m2(1, 1), 4.16, 1e-15, "from_thruster_direction j_yy");
+
     phys::ControlVolumeRotationalInput nan_w;
     nan_w.i_cm_b = Mat3::diagonal(100.0, 100.0, 100.0);
     nan_w.omega_b.x = nan;
