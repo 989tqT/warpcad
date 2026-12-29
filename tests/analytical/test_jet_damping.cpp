@@ -250,11 +250,16 @@ void test_acceptance_invariants_and_wheel_gyro() {
 }
 
 void test_independent_inertial_angular_momentum_residual() {
-    // 3d tumbling body with active finite-area nozzle, time-varying i_cm, and all three torques
+    // 3d tumbling bus + physically consistent wheel state (h_w_dot = -tau_rw)
+    // verifies total bus+wheel inertial balance using independent nozzle flux formula
     const double t_end = 5.0;
     const int steps = 500;
     const double h = t_end / static_cast<double>(steps);
-    const phys::NozzleExitFluxSpec noz{{2.0, -0.1, 0.05}, {1.0, 0.0, 0.0}, 0.5, 0.4};
+    const Vec3 r_e{2.0, -0.1, 0.05};
+    const Vec3 n_hat{1.0, 0.0, 0.0};
+    const double r_n = 0.5;
+    const double mdot_e = 0.4;
+    const phys::NozzleExitFluxSpec noz{r_e, n_hat, r_n, mdot_e};
     const Mat3 i0 = Mat3::diagonal(120.0, 180.0, 240.0);
     const Mat3 i_dot = Mat3::diagonal(-0.2, -0.8, -1.0);
     const Vec3 h_w0{0.0, 0.0, 3.0};
@@ -262,12 +267,19 @@ void test_independent_inertial_angular_momentum_residual() {
     const Vec3 tau_rw{0.1, 0.2, -0.3};
     const Vec3 tau_ext{-0.05, 0.15, 0.08};
 
+    // independent flux torque formula (does not reuse compute_nozzle_exit_tensor or flux_torque_b)
+    auto indep_flux_torque_b = [&](const Vec3& wt) -> Vec3 {
+        const Vec3 f_point = r_e.cross(wt.cross(r_e));
+        const Vec3 f_area = (wt + n_hat * n_hat.dot(wt)) * (0.25 * r_n * r_n);
+        return (f_point + f_area) * mdot_e;
+    };
+
     auto eval_all = [&](double t, const Quat& q, const Vec3& w) {
         phys::ControlVolumeRotationalInput in;
         in.i_cm_b = i0 + i_dot * t;
         in.i_dot_cm_b = i_dot;
         in.omega_b = w;
-        in.wheel_momentum_b_n_m_s = h_w0; // constant stored momentum in this bus-spin residual test
+        in.wheel_momentum_b_n_m_s = h_w0 - tau_rw * t; // exact integral of h_w_dot = -tau_rw
         in.tau_thrust_b = tau_thrust;
         in.tau_rw_b = tau_rw;
         in.tau_ext_b = tau_ext;
@@ -280,25 +292,15 @@ void test_independent_inertial_angular_momentum_residual() {
 
     Quat q = Quat::from_axis_angle({0.2, -0.3, 0.9}, 0.4);
     Vec3 w{0.15, -0.08, 0.12};
-    const Vec3 h_i_start = q.rotate(i0 * w);
+    const Vec3 h_sys_i_start = q.rotate(i0 * w + h_w0);
 
     Vec3 int_flux_i{0.0, 0.0, 0.0};
-    Vec3 int_tau_i{0.0, 0.0, 0.0};
+    Vec3 int_tau_ext_i{0.0, 0.0, 0.0};
 
-    auto accum_integrand = [&](double t, const Quat& qt, const Vec3& wt) {
-        phys::ControlVolumeRotationalInput in;
-        in.i_cm_b = i0 + i_dot * t;
-        in.i_dot_cm_b = i_dot;
-        in.omega_b = wt;
-        in.wheel_momentum_b_n_m_s = h_w0;
-        in.tau_thrust_b = tau_thrust;
-        in.tau_rw_b = tau_rw;
-        in.tau_ext_b = tau_ext;
-        in.nozzles = {noz};
-        const auto r = phys::evaluate_control_volume_omega_dot(in);
-        // note bus-spin balance includes -w x h_w as internal gyroscopic torque on bus
-        const Vec3 tau_bus_eff_b = r.net_applied_torque_b - wt.cross(h_w0);
-        return std::pair<Vec3, Vec3>{qt.rotate(r.flux_torque_b), qt.rotate(tau_bus_eff_b)};
+    // internal tau_rw cancels identically in total bus+wheel inertial angular-momentum balance
+    auto accum_integrand = [&](const Quat& qt, const Vec3& wt) {
+        return std::pair<Vec3, Vec3>{qt.rotate(indep_flux_torque_b(wt)),
+                                     qt.rotate(tau_thrust + tau_ext)};
     };
 
     auto add_q = [](const Quat& a, const Quat& b, double s) {
@@ -318,12 +320,12 @@ void test_independent_inertial_angular_momentum_residual() {
         const Vec3 w4 = w + dw3 * h;
         const auto [dq4, dw4] = eval_all(tk + h, q4, w4);
 
-        const auto [f1, t1] = accum_integrand(tk, q, w);
-        const auto [f2, t2] = accum_integrand(tk + 0.5 * h, q2, w2);
-        const auto [f3, t3] = accum_integrand(tk + 0.5 * h, q3, w3);
-        const auto [f4, t4] = accum_integrand(tk + h, q4, w4);
+        const auto [f1, t1] = accum_integrand(q, w);
+        const auto [f2, t2] = accum_integrand(q2, w2);
+        const auto [f3, t3] = accum_integrand(q3, w3);
+        const auto [f4, t4] = accum_integrand(q4, w4);
         int_flux_i += (f1 + f2 * 2.0 + f3 * 2.0 + f4) * (h / 6.0);
-        int_tau_i += (t1 + t2 * 2.0 + t3 * 2.0 + t4) * (h / 6.0);
+        int_tau_ext_i += (t1 + t2 * 2.0 + t3 * 2.0 + t4) * (h / 6.0);
 
         q = Quat{
             q.w + (h / 6.0) * (dq1.w + 2.0 * dq2.w + 2.0 * dq3.w + dq4.w),
@@ -334,11 +336,12 @@ void test_independent_inertial_angular_momentum_residual() {
         w = w + (dw1 + dw2 * 2.0 + dw3 * 2.0 + dw4) * (h / 6.0);
     }
 
-    const Vec3 h_i_end = q.rotate((i0 + i_dot * t_end) * w);
-    const Vec3 residual = (h_i_end - h_i_start) + int_flux_i - int_tau_i;
-    const double rel_res = residual.norm() / h_i_start.norm();
-    std::cout << "4A inertial bus-spin residual rel=" << rel_res << "\n";
-    expect_true(rel_res <= 1e-11, "4a inertial angular-momentum balance residual <= 1e-11");
+    const Vec3 h_w_end = h_w0 - tau_rw * t_end;
+    const Vec3 h_sys_i_end = q.rotate((i0 + i_dot * t_end) * w + h_w_end);
+    const Vec3 residual = (h_sys_i_end - h_sys_i_start) + int_flux_i - int_tau_ext_i;
+    const double rel_res = residual.norm() / h_sys_i_start.norm();
+    std::cout << "4A total bus+wheel inertial residual rel=" << rel_res << "\n";
+    expect_true(rel_res <= 1e-11, "4a total bus+wheel angular-momentum residual <= 1e-11");
 }
 
 void test_validation_guards() {
