@@ -1,42 +1,76 @@
 # warpCAD Phase 5 Specification — Lumped-Node Thermal Balance & Electrical Power Subsystem (EPS)
 
-- Status: Draft v0.1 (specification only; no Phase 5 implementation yet)
+- Status: v0.2 — Phase 5A ready for freeze review; Phase 5B/5C remain Draft v0.1 (specification only; no Phase 5 implementation yet)
 - Prerequisite: Phase 4 formally closed at commit `315a772` (`d11d479` implementation baseline; 5/5 remote CI checks passing, 20/20 `CTest` targets)
 - Scope: headless C++20 lumped-node thermal network (Phase 5A), electrical power bus & battery subsystem (Phase 5B), and thin read-only coupled orchestrator consuming frozen Phase 4D snapshots (Phase 5C). Zero GUI, Qt, Open CASCADE, scripting, or FEA/CFD dependencies in Phase 5A–5C.
-- Freeze rule: Phase 0–4 APIs and all 20 existing `CTest` targets remain frozen and unmodified. Fixes to Phase 0–4 require demonstrated defects or explicitly versioned extensions.
+- Freeze rule: Phase 0–4 APIs and all 20 existing `CTest` targets remain frozen and unmodified. Fixes to Phase 0–4 require demonstrated defects or explicitly versioned extensions. Phase 5A freezes independently of 5B/5C.
 - Normative parent docs: [SPEC-v0.1.md](SPEC-v0.1.md), [PHYSICS-CONVENTIONS.md](PHYSICS-CONVENTIONS.md), [PHASE4-SPEC.md](PHASE4-SPEC.md).
 
 ---
 
 ## 1. Architecture & Decoupling Contract
 
-Phase 5 separates thermal and electrical physics from orbital/attitude dynamics so subsystems never mutate each other's internal state:
+Phase 5 separates thermal and electrical physics from orbital/attitude dynamics so subsystems never mutate each other's internal state. The frozen Phase 4D `Actuated6DofSnapshot` provides `time_s`, `state` (position `r_cm_i`, attitude `q_bi`), and `srp_in_shadow` / `occulted_by_id`; it does **not** carry `r_sun_i_m`, `solar_flux_w_m2`, or `active_thruster_power_w`. External illumination and heat loads enter through separate immutable port structs:
 
 ```text
-Frozen Phase 4D Snapshot (immutable input)
-  ├── time_s, r_sc_i_m, q_bi
-  ├── r_sun_i_m, srp_in_shadow, solar_flux_w_m2
-  └── active_thruster_power_w (optional)
-            │
-            ▼ (read-only value struct: EnvironmentPortSample)
-   ┌─────────────────┐          HeatLoadPortSample          ┌─────────────────┐
-   │  Phase 5B: EPS  │ ───────────────────────────────────► │ Phase 5A:       │
-   │  eps_runner.hpp │   (explicit node_id -> W, immutable) │ Thermal Runner  │
-   └─────────────────┘                                      └─────────────────┘
-            │                                                        │
-            ▼                                                        ▼
-     EpsSnapshot (immutable)                               ThermalSnapshot (immutable)
+Actuated6DofSnapshot ───────┐
+  (time_s, state,           │
+   srp_in_shadow)           ▼
+EnvironmentPortSample ────► SystemBudgetRunner (Phase 5C, thin read-only adapter)
+  (time_s, r_sun/dist/dir,  │   ├──► EpsRunner (Phase 5B) ──► EpsSnapshot
+   nu_shadow, q_alb, q_ir)  │   └──► ThermalRunner (Phase 5A) ──► ThermalSnapshot
+HeatLoadPortSample[] ───────┘         ▲
+                                      └── mapped battery-loss & load heat (W)
 ```
 
-Boundary rules:
-- **No back-pointers or shared mutable state:** `ThermalRunner` and `EpsRunner` accept plain value structs (`EnvironmentPortSample`, `HeatLoadPortSample`) and emit immutable snapshots. Neither header includes `simulation/actuated_6dof_runner.hpp`.
-- **Unidirectional coupling baseline (Phase 5A–5C):** environment feeds EPS and thermal; EPS exports battery loss heat `Q_bat_loss_w` and electrical load dissipation `Q_load_w` to mapped thermal node IDs. Temperature-dependent battery/PV derating is deferred until a later bidirectional slice with an explicit iteration bound and residual check.
-- **Zero unmodeled coupling:** Phase 4D's `Actuated6DofSnapshot` remains strictly unaware of thermal or EPS state. Coupled execution lives in a separate thin orchestrator (`simulation/system_budget_runner.hpp`).
-- **Explicit non-goals for Phase 5A–5C:**
-  - Sandboxed user scripting (requires independent threat model, memory/CPU caps, and I/O isolation — separate spec).
-  - External FEA/CFD mesh or case export adapters (separate interoperability spec).
-  - Desktop UI, Open CASCADE B-Rep thermal meshes, 3D heatmaps, and view-factor raytracing.
-  - Multi-phase fluid loops, phase-change materials, pyro/heater bang-bang hysteresis inside the core ODE (event-scheduled heaters can be modeled via explicit piecewise power ports later), battery electrochemistry / cell-level thermal runaway, and AC/switching power converter transients.
+### 1.1 Shared Port Value Types & Time Behavior
+
+All port structs are plain immutable SI value types defined independently of Phase 4 (`core/` or `physics/thermal/` / `physics/power/` — zero include of `simulation/actuated_6dof_runner.hpp`). `ThermalRunner` and `EpsRunner` must run standalone without an EPS runner or Phase 4 runner.
+
+**`EnvironmentPortSample`** (for interval `[start_s, end_s)`):
+
+| Field | Units / Type | Semantics |
+| --- | --- | --- |
+| `start_s`, `end_s` | `s` (`double`, `end_s > start_s`) | Half-open piecewise-constant validity interval |
+| `sun_dir_i` | unit `Vec3` (`F_I`) | Spacecraft-to-Sun direction $\hat u_{\odot,I} = (\vec r_{\mathrm{sun},I} - \vec r_{\mathrm{sc},I}) / \|\vec r_{\mathrm{sun},I} - \vec r_{\mathrm{sc},I}\|$ (opposite to Phase 4C SRP $\vec d_\odot$) |
+| `sun_distance_m` | `m` (`double`, `> 0`) | $\|\vec r_{\mathrm{sun},I} - \vec r_{\mathrm{sc},I}\|$; computes $S(d) = S_0 (1\ \mathrm{AU}/d)^2$ |
+| `shadow_factor` | `double` (`[0, 1]`) | Illumination factor $\nu_{\mathrm{shadow}}$ (`0.0` in `cylindrical_umbra`, `1.0` sunlit) |
+| `q_bi` | unit `Quat` (`F_CM -> F_I`) | Attitude for rotating body-fixed normals $\hat n_{s,I} = \mathbf{R}_{BI}\hat n_{s,B}$ |
+| `albedo_flux_w_m2` | `W/m²` (`double`, `>= 0`) | External albedo irradiance at spacecraft (default `0.0`) |
+| `planetary_ir_w_m2` | `W/m²` (`double`, `>= 0`) | External planetary IR irradiance at spacecraft (default `0.0`) |
+
+**`HeatLoadPortSample`** (mapped additive heat input):
+
+| Field | Units / Type | Semantics |
+| --- | --- | --- |
+| `node_id` | `std::string` (non-empty, must exist) | Target thermal node ID; unknown ID fails with `InvalidConfig` |
+| `source_id` | `std::string` (non-empty) | Origin label (e.g., `"eps_battery_loss"`, `"avionics_baseline"`) |
+| `start_s`, `end_s` | `s` (`double`, `end_s > start_s`) | Half-open piecewise-constant validity interval |
+| `power_w` | `W` (`double`, finite, `>= 0`) | Additive internal thermal dissipation applied to `node_id` |
+
+Time & discontinuity behavior:
+- Overlapping `HeatLoadPortSample` entries targeting the same `node_id` sum deterministically in sorted `(node_id, source_id, start_s, end_s)` order.
+- Overlapping `EnvironmentPortSample` intervals targeting the same time are rejected with `InvalidConfig`; uncovered gaps default to explicit fail-closed `InvalidConfig` (never silently assume sunlight or zero flux).
+- No implicit linear interpolation in v0.1: `ThermalRunner` and `EpsRunner` split RK45 integration strictly at every `start_s` and `end_s` edge across environment and heat-load schedules so step discontinuities never degrade RK45 order or leak FSAL slopes.
+- Unidirectional coupling baseline (Phase 5A–5C): environment feeds EPS and thermal; EPS exports `HeatLoadPortSample` (`battery_loss_heat_w` and electrical load heat) to mapped thermal node IDs. Temperature-dependent battery/PV derating is deferred to a later bidirectional slice.
+
+**`ThermalSurfaceSpec`** (attached to a thermal node for external radiative inputs):
+
+| Field | Units / Type | Semantics |
+| --- | --- | --- |
+| `node_id` | `std::string` | Owning thermal node ID |
+| `area_m2` | `m²` (`double`, `>= 0`) | Absorbing surface area $A_{s,i}$ |
+| `normal_b` | unit `Vec3` (`F_CM` / `F_S` parallel) | Outward surface normal $\hat n_{s,B}$ (normalized and validated nonzero) |
+| `absorptivity_alpha` | `double` (`[0, 1]`) | Solar absorptivity $\alpha_i$ |
+| `ir_absorptivity` | `double` (`[0, 1]`) | Optional planetary IR absorptivity (default `0.0` unless explicitly set) |
+| `albedo_enabled` | `bool` | Whether `albedo_flux_w_m2` applies (default `false`; requires explicit view direction if modeled beyond scalar flux) |
+
+### 1.2 Explicit Non-Goals (Phase 5A–5C)
+
+- Sandboxed user scripting (independent threat model, memory/CPU caps, and I/O isolation — separate spec).
+- External FEA/CFD mesh or case export adapters (separate interoperability spec).
+- Desktop UI, Open CASCADE B-Rep thermal meshes, 3D heatmaps, and view-factor raytracing.
+- Multi-phase fluid loops, phase-change materials, pyro/heater bang-bang hysteresis inside the core ODE, battery electrochemistry / cell-level thermal runaway, and AC/switching power converter transients.
 
 ---
 
@@ -56,22 +90,34 @@ For $N_{\mathrm{th}}$ isothermal nodes with temperatures $T_i > 0\ \mathrm{K}$ a
 $$C_i \frac{dT_i}{dt} = Q_{\mathrm{int},i}(t) + Q_{\mathrm{sol},i}(t) + Q_{\mathrm{alb},i}(t) + Q_{\mathrm{ir},i}(t) - Q_{\mathrm{space},i}(T_i) + \sum_{j \ne i} Q_{\mathrm{cond},ij}(T_i, T_j) + \sum_{j \ne i} Q_{\mathrm{rad},ij}(T_i, T_j)$$
 
 Term definitions:
-- **Solar absorbed heat:** $Q_{\mathrm{sol},i} = \nu_{\mathrm{shadow}} \cdot \alpha_i \cdot A_{s,i} \cdot S(\|\vec d_\odot\|) \cdot \max(0, \hat n_{s,i,I} \cdot \hat u_{\odot,I})$, where $\alpha_i \in [0, 1]$, $A_{s,i} \ge 0$, $\nu_{\mathrm{shadow}} \in \{0, 1\}$ (`cylindrical_umbra` inherited from environment port), and $S(d) = S_0 (1\ \mathrm{AU}/d)^2$.
-- **Albedo & planetary IR (`Q_alb`, `Q_ir`):** optional explicit external heat-flux inputs (`>= 0 W`) supplied through `EnvironmentPortSample` (default `0.0 W`; no unverified albedo/view-factor model assumed internally).
+- **Solar-direction convention (shared by Phase 5A and 5B):**
+  $$\hat u_{\odot,I} = \frac{\vec r_{\mathrm{sun},I} - \vec r_{\mathrm{sc},I}}{\|\vec r_{\mathrm{sun},I} - \vec r_{\mathrm{sc},I}\|}, \qquad \hat n_{s,I} = \mathbf{R}_{BI}\hat n_{s,B}$$
+  Note that $\hat u_{\odot,I}$ points **from spacecraft toward the Sun**, which is the exact negative of Phase 4C SRP's away-from-Sun displacement $\vec d_\odot = \vec r_{\mathrm{sc},I} - \vec r_{\mathrm{sun},I}$.
+- **Solar absorbed heat:** $Q_{\mathrm{sol},i} = \sum_{s \in \mathcal{S}_i} \nu_{\mathrm{shadow}} \cdot \alpha_s \cdot A_s \cdot S(d) \cdot \max(0, \hat n_{s,I} \cdot \hat u_{\odot,I})$, where $\alpha_s \in [0, 1]$, $A_s \ge 0$, $\nu_{\mathrm{shadow}} \in \{0, 1\}$ (`cylindrical_umbra` supplied by `EnvironmentPortSample`), and $S(d) = S_0 (1\ \mathrm{AU}/d)^2$.
+- **Albedo & planetary IR (`Q_alb`, `Q_ir`):** optional explicit external heat-flux inputs (`>= 0 W`) supplied through `EnvironmentPortSample` and surface properties (default `0.0 W`; no unverified albedo/view-factor model assumed internally).
 - **Space rejection:** $Q_{\mathrm{space},i} = \varepsilon_i \sigma A_{r,i} (T_i^4 - T_{\mathrm{sink},i}^4)$, where $\varepsilon_i \in [0, 1]$, $A_{r,i} \ge 0$, and $T_{\mathrm{sink},i} \ge 0\ \mathrm{K}$ (default `3.0 K` deep space; `0.0 K` permitted for analytical verification).
-- **Linear conductive link `(i, j)`:** $Q_{\mathrm{cond},ij} = G_{ij}(T_j - T_i)$ with $G_{ij} = G_{ji} \ge 0\ \mathrm{W/K}$. Antisymmetric: $Q_{\mathrm{cond},ij} + Q_{\mathrm{cond},ji} = 0$ identically.
-- **Radiative link `(i, j)`:** $Q_{\mathrm{rad},ij} = K_{\mathrm{rad},ij}(T_j^4 - T_i^4)$ with symmetric exchange coefficient $K_{\mathrm{rad},ij} = K_{\mathrm{rad},ji} = \varepsilon_{\mathrm{eff},ij} F_{ij} A_i \sigma \ge 0\ \mathrm{W/K^4}$. Antisymmetric: $Q_{\mathrm{rad},ij} + Q_{\mathrm{rad},ji} = 0$ identically.
-- **Internal heat (`Q_int,i`):** sum of node baseline dissipation and mapped `HeatLoadPortSample` power (`>= 0 W` unless explicitly flagged as active cooling/cryocooler, deferred out of v0.1).
+- **Linear conductive link `(i, j)`:** $Q_{\mathrm{cond},ij} = G_{ij}(T_j - T_i)$ with explicit undirected conductance `g_w_k >= 0` (`W/K`). Antisymmetric: $Q_{\mathrm{cond},ij} + Q_{\mathrm{cond},ji} = 0$ identically.
+- **Radiative link `(i, j)`:** $Q_{\mathrm{rad},ij} = K_{\mathrm{rad},ij}(T_j^4 - T_i^4)$ with a **single explicit, non-negative symmetric coefficient `k_rad_w_k4 >= 0` (`W/K⁴`)** per undirected link `(node_a, node_b)`. v0.1 intentionally does **not** derive `k_rad_w_k4` from geometry or assume view-factor reciprocity; callers supply the precomputed symmetric link coefficient directly. Antisymmetric: $Q_{\mathrm{rad},ij} + Q_{\mathrm{rad},ji} = 0$ identically.
+- **Internal heat (`Q_int,i`):** sum of node baseline dissipation and mapped `HeatLoadPortSample` power (`>= 0 W`).
+- **Explicit external boundary input (`Q_in,i`):**
+  $$Q_{\mathrm{in},i} = Q_{\mathrm{int},i} + Q_{\mathrm{sol},i} + Q_{\mathrm{alb},i} + Q_{\mathrm{ir},i}$$
+  Excludes pairwise internal conductive and radiative links because they cancel identically inside the network sum.
 
 ### 2.3 Integrator, Failure Guards & Conservation Telemetry
 
-- Adaptive bounded Dormand–Prince RK45 (matching repository `max_rejected_per_step`, `max_total_steps`, `h_min_s`, `h_max_s` pattern) with event splitting at piecewise external-heat or eclipse transitions (`nu_shadow` step discontinuities).
-- Stiffness guard: report explicit `StepSizeUnderflow` / `MaxStepsExceeded` if large $G_{ij}/C_i$ exceeds explicit RK45 stability bounds (implicit BDF/Backward-Euler solver is an explicit future extension if stiff networks are needed).
-- Trial-stage validation: reject non-finite parameters/states, `C_i <= 0`, `T_i <= 0 K` (absolute zero violation -> `NumericalError`), negative `G_ij` / `K_rad_ij` / `A_r` / `A_s`, or `alpha`/`eps` outside `[0, 1]` -> `InvalidInput`. No silent clamping of negative Kelvin temperatures.
-- Overflow guard on `T^4`: verify `std::isfinite(t2)` and `std::isfinite(t4)` before multiplying by `sigma * A_r`.
+- **Augmented state vector** (dimension `N_th + 1`):
+  $$y_{\mathrm{th}}(t) = [T_0, \dots, T_{N_{\mathrm{th}}-1},\ E_{\mathrm{boundary}}]^T, \qquad \dot E_{\mathrm{boundary}} = \sum_{i=0}^{N_{\mathrm{th}}-1} \big(Q_{\mathrm{in},i} - Q_{\mathrm{space},i}\big)$$
+  Integrating $E_{\mathrm{boundary}}$ inside the same RK45 step keeps the conservation residual strictly solver-consistent without post-hoc quadrature.
+- Adaptive bounded Dormand–Prince RK45 (matching repository `max_rejected_per_step`, `max_total_steps`, `h_min_s`, `h_max_s` pattern) with event splitting at every `EnvironmentPortSample` / `HeatLoadPortSample` edge (`start_s`, `end_s`).
+- **Positive-temperature validation (distinguished by failure class):**
+  - Initial configuration `T_i(0) <= 0 K`, `C_i <= 0`, negative `g_w_k` / `k_rad_w_k4` / `A_r` / `A_s`, or `alpha`/`eps` outside `[0, 1]` -> `InvalidConfig`.
+  - Oversized intermediate RK45 trial stage yielding `T_i <= 0 K` -> **reject the numerical trial step and shrink `h`** (counts toward `max_rejected_per_step`; does NOT immediately abort a physically valid cooling curve).
+  - Repeated inability to find a valid positive-temperature step at `h_min_s` -> `StepSizeUnderflow` (or `MaxStepsExceeded` if total/reject budget is exhausted).
+  - Non-finite inputs, `T^4` overflow (`!std::isfinite(t2) || !std::isfinite(t4)`), or non-finite derivatives -> `NumericalError`.
+- Stiffness guard: large `G_ij / C_i` or `K_rad_ij * T^3 / C_i` exceeding explicit RK45 stability terminates cleanly with `StepSizeUnderflow` / `MaxStepsExceeded` (implicit solver deferred to a future slice).
 - **Conservation classification (`ThermalSnapshot`):**
-  - Closed adiabatic network (`Q_int = Q_sol = Q_alb = Q_ir = 0` and all `eps_i * A_r_i == 0`): `total_thermal_energy_j = sum_i C_i * T_i` tagged `ConservedCheck` (internal conductive + radiative exchanges cancel pairwise).
-  - Open network (any active source or space radiation): `total_thermal_energy_j` tagged `DiagnosticOnly`; cumulative boundary balance residual $R_{\mathrm{th}} = \sum_i C_i(T_i(t_1) - T_i(t_0)) - \int_{t_0}^{t_1} \sum_i (Q_{\mathrm{in},i} - Q_{\mathrm{space},i})\,dt$ is exposed as telemetry.
+  - Closed adiabatic network (`Q_in,i == 0` and `eps_i * A_r_i == 0` for all nodes): `total_thermal_energy_j = sum_i C_i * T_i` tagged `ConservedCheck` (internal conductive + radiative exchanges cancel pairwise).
+  - Open network (any active source or space radiation): `total_thermal_energy_j` tagged `DiagnosticOnly`; cumulative boundary balance residual $R_{\mathrm{th}} = \sum_i C_i(T_i(t_1) - T_i(t_0)) - (E_{\mathrm{boundary}}(t_1) - E_{\mathrm{boundary}}(t_0))$ is exposed as telemetry (`energy_balance_residual_j`).
 
 ### 2.4 Planned Module Layout (Phase 5A)
 
@@ -93,8 +139,8 @@ tests/analytical/
 Single regulated DC bus with idealized power-point tracking (constant `eta_pv`), explicit shunt dump, load-shed tracking, and single aggregate battery energy state $E_{\mathrm{bat}} \in [E_{\min}, E_{\max}]$ (`J`):
 
 - **Bounds:** $E_{\mathrm{cap}} > 0\ \mathrm{J}$, $0 \le \mathrm{SoC}_{\min} \le \mathrm{SoC}_{\max} \le 1$, $E_{\min} = \mathrm{SoC}_{\min} E_{\mathrm{cap}}$, $E_{\max} = \mathrm{SoC}_{\max} E_{\mathrm{cap}}$, $\eta_{\mathrm{pv}}, \eta_{\mathrm{chg}}, \eta_{\mathrm{dis}} \in (0, 1]$, $P_{\mathrm{chg,max}} \ge 0$, $P_{\mathrm{dis,max}} \ge 0$.
-- **Solar array generation (`W`):**
-  $$P_{\mathrm{gen}}(t) = \nu_{\mathrm{shadow}} \sum_k \eta_{\mathrm{pv},k} A_{\mathrm{pv},k} S(\|\vec d_\odot\|) \max(0, \hat n_{\mathrm{pv},k,I} \cdot \hat u_{\odot,I})$$
+- **Solar array generation (`W`):** uses the same spacecraft-to-Sun convention $\hat u_{\odot,I}$ and rotated panel normal $\hat n_{\mathrm{pv},k,I} = \mathbf{R}_{BI}\hat n_{\mathrm{pv},k,B}$ as §2.2:
+  $$P_{\mathrm{gen}}(t) = \nu_{\mathrm{shadow}} \sum_k \eta_{\mathrm{pv},k} A_{\mathrm{pv},k} S(d) \max(0, \hat n_{\mathrm{pv},k,I} \cdot \hat u_{\odot,I})$$
 - **Bus load demand:** $P_{\mathrm{load}}(t) = \sum_\ell P_{\ell}(t) \ge 0\ \mathrm{W}$ (explicit piecewise schedule + optional actuator/avionics loads).
 - **Net bus balance:**
   - **Surplus ($P_{\mathrm{gen}} \ge P_{\mathrm{load}}$):**
@@ -144,7 +190,7 @@ tests/numerical/
 
 ## 4. Tool-Verified Analytical Test Vectors
 
-*Verification engines:* `PYTHON_EXEC: PASS` (Python 3.14, 50-digit `decimal.Decimal` exact + independent `float64` RK4 / residual cross-check). `WOLFRAM_MCP: UNAVAILABLE` in this session (re-verify via Wolfram Cloud when available before freezing Phase 5A).
+*Verification engines:* `PYTHON_EXEC: PASS` (Python 3.14, 50-digit `decimal.Decimal` exact + independent `float64` RK4 / composite Simpson quadrature cross-check). `WOLFRAM_MCP: UNAVAILABLE` in this session; independent high-precision or symbolic cross-check (tool-neutral: Wolfram, SymPy/mpmath, or equivalent) is retained in §6 before closing Phase 5A.
 
 ### Vector 5A-1 — Single-Node Radiative Equilibrium & Cooling Transient
 
@@ -162,6 +208,13 @@ Parameters: $C = 1000.0\ \mathrm{J/K}$, $A_r = 1.0\ \mathrm{m^2}$, $\varepsilon 
 Parameters: adiabatic space boundaries ($\varepsilon_1 = \varepsilon_2 = 0$, $Q_{\mathrm{in}} = 0$), $C_1 = 400.0\ \mathrm{J/K}$, $C_2 = 600.0\ \mathrm{J/K}$, $G_{12} = 2.0\ \mathrm{W/K}$, $T_1(0) = 350.0\ \mathrm{K}$, $T_2(0) = 250.0\ \mathrm{K}$.
 - $T_{\mathrm{eq}} = 290.0\ \mathrm{K}$, $\tau = 120.0\ \mathrm{s}$.
 - At $t = 120.0\ \mathrm{s}$: **`T_1(120) = 312.072766470286524 K`**, **`T_2(120) = 275.284822353142317 K`**, `dE = 0.0 J` (`ConservedCheck`, `E_total = 290000.0 J`).
+
+### Vector 5A-3 — Two-Node Pure Radiative Exchange (Closed Energy Conservation)
+
+Parameters: adiabatic space boundaries ($\varepsilon_1 = \varepsilon_2 = 0$, $Q_{\mathrm{in}} = 0$), $C_1 = 400.0\ \mathrm{J/K}$, $C_2 = 600.0\ \mathrm{J/K}$, explicit symmetric link $K_{\mathrm{rad},12} = 1.0 \times 10^{-7}\ \mathrm{W/K^4}$, $T_1(0) = 350.0\ \mathrm{K}$, $T_2(0) = 250.0\ \mathrm{K}$.
+- Equilibrium asymptote: $T_{\mathrm{eq}} = 290.0\ \mathrm{K}$, total energy $E = 290000.0\ \mathrm{J}$ (`ConservedCheck`).
+- Mid-transient at $t = 30.0\ \mathrm{s}$: **`T_1(30) = 306.291973734367161 K`**, **`T_2(30) = 279.138684177088692 K`**.
+- Cross-check: RK4 `dt=0.1` vs `dt=0.01` `diff = 6.332e-11 K`; independent separable integral $t(T_1) = \int_{T_1(0)}^{T_1} \frac{C_1}{K_{\mathrm{rad}}(T_2(u)^4 - u^4)}\,du$ (`n=40000` Simpson) returns `29.999999999999307 s` (`err = 6.928e-13 s`); energy drift `dE = 5.821e-11 J` (`rel = 2.0e-16`).
 
 ### Vector 5B-1 — EPS Charging, Discharging & First-Law Balance
 
@@ -198,13 +251,19 @@ Battery loss from Vector 5B-1 routed via `HeatLoadPortSample` into an adiabatic 
 
 ---
 
-## 6. Definition of Done (Phase 5A–5C)
+## 6. Definition of Done
 
+### Phase 5A (Independent Freeze & Acceptance Gate)
 1. Zero modifications to frozen Phase 0–4 headers or tests; all 20 existing `CTest` targets remain green.
-2. Phase 5A, 5B, and 5C land as separate signed commits passing all five remote CI gates (`windows-msvc`, `linux-gcc`, `linux-clang`, `linux-sanitizers`, `docs-check`).
-3. Vectors 5A-1..5A-2, 5B-1..5B-2, and 5C pass within documented tolerances; conservation tags strictly distinguish `ConservedCheck` vs `DiagnosticOnly`.
-4. All validation failures (`T <= 0`, `E_bat` out of bounds, invalid efficiencies, non-finite inputs, step exhaustion) fail closed without silent clamping.
-5. Re-verify analytical reference vectors with Wolfram Cloud MCP when available before closing Phase 5A.
+2. Standalone `physics/thermal/thermal_network.hpp`, `simulation/thermal_runner.hpp`, and `tests/analytical/test_thermal_network.cpp` pass locally and across all 5 remote CI gates (`windows-msvc`, `linux-gcc`, `linux-clang`, `linux-sanitizers`, `docs-check`) in a signed commit.
+3. Vectors `5A-1`, `5A-2`, and `5A-3` pass within documented tolerances; conservation tags strictly distinguish `ConservedCheck` (closed adiabatic) vs `DiagnosticOnly` (open), and `energy_balance_residual_j` uses the augmented `E_boundary` state.
+4. Failure classes are distinguished and fail closed: `T_i(0) <= 0` -> `InvalidConfig`, trial-stage `T_i <= 0` -> reject trial & shrink `h`, `h <= h_min_s` -> `StepSizeUnderflow`, non-finite/`T⁴` overflow -> `NumericalError`.
+5. Independent high-precision or symbolic cross-check (tool-neutral: Wolfram, mpmath/SymPy, or equivalent) recorded before closing Phase 5A.
+
+### Phase 5B & 5C (Subsequent Slices)
+1. Land as separate signed commits passing all 5 remote CI gates without mutating Phase 0–4 or Phase 5A contracts.
+2. Vectors `5B-1`, `5B-2`, and `5C` pass; EPS First-Law balance `R_eps` tagged `ConservedCheck`, `battery_stored_energy_j` tagged `DiagnosticOnly`.
+3. Sub-ULP saturation snapping matches Phase 4D discipline without silent overcharge or negative battery energy.
 
 ---
 
