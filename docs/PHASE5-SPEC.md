@@ -1,6 +1,6 @@
 # warpCAD Phase 5 Specification — Lumped-Node Thermal Balance & Electrical Power Subsystem (EPS)
 
-- Status: v0.4 — Phase 5A frozen & implemented (`751bf89`); Phase 5B v0.2 ready for freeze review; Phase 5C remains Draft v0.1
+- Status: v0.5 — Phase 5A frozen & implemented (`751bf89`); Phase 5B v0.3 ready for freeze review; Phase 5C remains Draft v0.1
 - Prerequisite: Phase 4 formally closed at commit `315a772` (`d11d479` implementation baseline; 5/5 remote CI checks passing, 20/20 `CTest` targets)
 - Scope: headless C++20 lumped-node thermal network (Phase 5A), electrical power bus & battery subsystem (Phase 5B), and thin read-only coupled orchestrator consuming frozen Phase 4D snapshots (Phase 5C). Zero GUI, Qt, Open CASCADE, scripting, or FEA/CFD dependencies in Phase 5A–5C.
 - Freeze rule: Phase 0–4 APIs and all 20 existing `CTest` targets remain frozen and unmodified. Fixes to Phase 0–4 require demonstrated defects or explicitly versioned extensions. Phase 5A freezes independently of 5B/5C.
@@ -51,7 +51,11 @@ All port structs are plain immutable SI value types defined independently of Pha
 Time & discontinuity behavior:
 - Overlapping `HeatLoadPortSample` entries targeting the same `node_id` sum deterministically in sorted `(node_id, source_id, start_s, end_s, power_w)` order.
 - Overlapping `EnvironmentPortSample` intervals targeting the same time are rejected with `InvalidConfig`; uncovered gaps default to explicit fail-closed `InvalidConfig` (never silently assume sunlight or zero flux).
-- Shared port header (Phase 5B extraction): move `EnvironmentPortSample`, `CompiledEnvironmentSample`, `evaluate_solar_flux_w_m2()`, and `validate_environment_samples()` into `physics/environment/environment_port.hpp`; keep `physics/thermal/thermal_network.hpp` re-including it so Phase 5A public include paths remain intact and Phase 5B never depends on thermal code.
+- Shared neutral port headers (Phase 5B extraction):
+  - `physics/environment/environment_port.hpp`: defines subsystem-independent `EnvironmentPortStatus` (`Ok`, `InvalidInput`, `NumericalError`), `EnvironmentPortSample`, `CompiledEnvironmentSample`, `evaluate_solar_flux_w_m2()`, and `validate_environment_samples()` (zero thermal dependency).
+  - `physics/ports/heat_load_port.hpp`: defines `HeatLoadPortSample` (zero thermal dependency).
+  - `physics/thermal/thermal_network.hpp` re-includes both neutral headers and maps `EnvironmentPortStatus` to `ThermalStatus` so Phase 5A public include paths remain intact.
+  - `physics/power/eps_bus.hpp` includes only the neutral port headers — zero dependency on `physics/thermal/` or `simulation/actuated_6dof_runner.hpp`.
 - No implicit linear interpolation in v0.1: `ThermalRunner` splits RK45 integration strictly at every `start_s` / `end_s` edge across schedules, and `EpsRunner` propagates analytically between schedule and saturation event edges (no RK45).
 - **Sampling accuracy contract:** piecewise-constant input-sampling error is separate from RK45 integration error. The caller controls interval resolution; refining the environment schedule must yield a convergent thermal response. Phase 5A must not claim continuous attitude or environment fidelity from piecewise-constant sample intervals.
 - Unidirectional coupling baseline (Phase 5A–5C): environment feeds EPS and thermal; EPS exports `HeatLoadPortSample` (`battery_loss_heat_w` and electrical load heat) to mapped thermal node IDs. Temperature-dependent battery/PV derating is deferred to a later bidirectional slice.
@@ -151,11 +155,11 @@ tests/analytical/
 
 ---
 
-## 3. Phase 5B — Electrical Power Subsystem (EPS v0.2)
+## 3. Phase 5B — Electrical Power Subsystem (EPS v0.3)
 
 ### 3.1 Complete Value-Type Contracts
 
-All EPS types live in `physics/power/eps_bus.hpp` and reuse `physics/environment/environment_port.hpp` (zero dependency on `physics/thermal/` or `simulation/actuated_6dof_runner.hpp`).
+All EPS types live in `physics/power/eps_bus.hpp` and reuse neutral headers `physics/environment/environment_port.hpp` and `physics/ports/heat_load_port.hpp` (zero dependency on `physics/thermal/` or `simulation/actuated_6dof_runner.hpp`).
 
 **`SolarArraySpec`**:
 
@@ -223,24 +227,38 @@ Operating modes (`E_min = soc_min * E_cap`, `E_max = soc_max * E_cap`):
   - $P_{\mathrm{delivered}} = P_{\mathrm{gen}} + P_{\mathrm{dis,bus}}$, $P_{\mathrm{deficit}} = P_{\mathrm{req}} - P_{\mathrm{dis,bus}} \ge 0$, $P_{\mathrm{shunt}} = 0$.
   - **Aggregate-only load shedding:** `load_shed_active = (P_deficit > 0.0)`. Phase 5B reports total unserved demand $P_{\mathrm{deficit}}$ and does **not** select or prioritize individual loads. Per-load priority shedding is deferred.
 
-### 3.3 Exact Event-Driven Propagation & Sub-ULP Saturation Algorithm
+### 3.3 Exact Event-Driven Propagation with Compensated Logical Time
 
-Because inputs are piecewise-constant and the single battery-energy ODE has constant $\dot E_{\mathrm{bat}}$ within each operating mode, **`EpsRunner` does not use RK45**. Propagate analytically segment-by-segment (bounded by `max_events`):
+Because inputs are piecewise-constant and the single battery-energy ODE has constant $\dot E_{\mathrm{bat}}$ within each operating mode, **`EpsRunner` does not use RK45**.
 
-1. Find `t_sched = min(target_t_s, next environment edge > t, next load edge > t)`.
-2. Evaluate constant bus mode powers at `t` using current `E_bat`.
-3. Compute predicted saturation time `t_sat`:
+Internal logical time is represented as an error-free compensated pair `(t_hi_s, t_lo_s)` (`|t_lo_s| <= 0.5 * ulp(t_hi_s)`), updated exclusively via `TwoSum` (`two_sum(t_hi_s, t_lo_s + dt, next_hi, next_lo)`). Remaining duration to any schedule edge or `target_t_s` is `dt_rem = (edge - t_hi_s) - t_lo_s`. This enforces the exact time invariant:
+
+$$\sum_k \Delta t_k = t_{\mathrm{logical,end}} - t_{\mathrm{logical,start}}$$
+
+Every elapsed interval (including sub-ULP saturation segments) is credited **exactly once** — never discarded and never double-counted.
+
+Algorithm (bounded by `max_events`):
+
+1. Stop when `dt_target = (target_t_s - t_hi_s) - t_lo_s <= 0.0`.
+2. Find `dt_sched = min(dt_target, earliest positive (edge - t_hi_s) - t_lo_s)` over all environment and load schedule boundaries.
+3. Evaluate constant bus mode powers at logical time `(t_hi_s, t_lo_s)` using current `E_bat`.
+4. Compute predicted saturation duration `dt_sat`:
    - Charging ($\dot E_{\mathrm{bat}} > 0$): `dt_sat = (E_max - E_bat) / (eta_chg * P_chg_bus)`.
    - Discharging ($\dot E_{\mathrm{bat}} < 0$): `dt_sat = (E_bat - E_min) / (P_dis_bus / eta_dis)`.
    - Idle / already saturated: `dt_sat = +inf`.
-4. **Energy-consistent sub-ULP saturation:** if `t + dt_sat == t` (i.e., `dt_sat > 0` is below `0.5 * ulp(t)`), process the saturation transition immediately without changing `t` (no time double-counting):
-   - Charge hit `E_max`: let `dE = E_max - E_bat`, credit `E_gen += P_gen * dt_sat`, `E_del += P_delivered * dt_sat`, `E_shunt += P_shunt * dt_sat`, `E_loss += Q_bat_loss * dt_sat`, `E_def += 0.0`, snap `E_bat = E_max`, and continue loop at same `t` in shunt mode.
-   - Discharge hit `E_min`: let `dE = E_bat - E_min`, credit `E_gen += P_gen * dt_sat`, `E_del += P_delivered * dt_sat`, `E_loss += Q_bat_loss * dt_sat`, snap `E_bat = E_min`, and continue loop at same `t` in load-shed mode.
-   - Because all energy flows use the exact `dt_sat` matching `dE`, First-Law energy balance holds to floating-point precision even at large `t`.
-5. Otherwise let `t_next = min(t_sched, t + dt_sat)` and `dt = t_next - t`:
-   - Accumulate `E_gen += P_gen * dt`, `E_del += P_delivered * dt`, `E_shunt += P_shunt * dt`, `E_loss += Q_bat_loss * dt`, `E_def += P_deficit * dt`.
-   - If `t_next == t + dt_sat`, snap `E_bat` to exact `E_max` or `E_min`; else update `E_bat += dE_bat_dt * dt` (clamped only if roundoff <= `0`? Fail closed with `NumericalError` if out of bounds beyond `1e-12 * E_cap`).
-   - Advance `t = t_next` and repeat until `t == target_t_s`.
+5. Let `hits_sat = (dt_sat > 0.0 && dt_sat <= dt_sched)` and `dt = hits_sat ? dt_sat : dt_sched`.
+6. **Uniform exactly-once energy accounting** (identical code path for normal and sub-ULP segments; no channel can be omitted):
+   - `E_gen += P_gen * dt`
+   - `E_del += P_delivered * dt`
+   - `E_shunt += P_shunt * dt`
+   - `E_loss += Q_bat_loss * dt`
+   - `E_def += P_deficit * dt`
+   - If `hits_sat`, snap `E_bat` to exact `E_max` (charging) or `E_min` (discharging); else update `E_bat += dE_bat_dt * dt` (failing closed with `NumericalError` if out of bounds beyond `1e-12 * E_cap`).
+7. **Thermal export handling (no zero-duration `[t, t)` intervals):**
+   - Let `t_prev_hi = t_hi_s`. Advance logical time via `TwoSum`: `(t_hi_s, t_lo_s) = two_sum(t_hi_s, t_lo_s, dt)`.
+   - If `t_hi_s > t_prev_hi` (`dt_repr = t_hi_s - t_prev_hi > 0`): for each mapped heat channel `(node_id, source_id)`, flush pending sub-ULP heat energy using energy-equivalent average power `power_w = (heat_w * dt + pending_heat_j[key]) / dt_repr` on `[t_prev_hi, t_hi_s)`, then zero `pending_heat_j[key]`.
+   - If `t_hi_s == t_prev_hi` (sub-ULP segment): do **not** emit a zero-duration `HeatLoadPortSample` and do **not** discard heat; accumulate `pending_heat_j[key] += heat_w * dt` until the next representable interval opens (or expose remainder in `EpsSnapshot::pending_export_heat_j`). Timing approximation is explicitly documented.
+8. Repeat from step 1 until `dt_target <= 0.0`.
 
 ### 3.4 Complete `EpsSnapshot` & First-Law Accounting Contract
 
@@ -254,18 +272,21 @@ Tolerance: `tol = first_law_abs_tol_j + first_law_rel_tol * max({1.0, E_gen, E_d
 - `battery_stored_energy_tag` is `DiagnosticOnly` whenever generation, loads, or losses are active (and `ConservedCheck` only for completely idle zero-gen/zero-load coast).
 
 `EpsSnapshot` fields:
-- Status & timing: `status`, `time_s`, `last_accepted_time_s`, `derived_telemetry_valid`, `event_count`, `error`.
+- Status & timing: `status`, `time_s` (`t_hi_s`), `time_lo_s` (compensated sub-ULP remainder), `last_accepted_time_s`, `snapshot_boundary_mode` (`"right_continuous"` normally, `"left_limit_end"` at the exact end of the final half-open environment interval), `derived_telemetry_valid`, `event_count`, `error`.
 - Battery state: `battery_energy_j`, `battery_initial_energy_j`, `soc`, `at_soc_min`, `at_soc_max`.
 - Instantaneous powers (`W`): `p_gen_w`, `p_load_w`, `p_delivered_w`, `p_chg_bus_w`, `p_dis_bus_w`, `p_shunt_w`, `p_deficit_w`, `battery_loss_heat_w`, `shunt_active`, `load_shed_active`.
 - Cumulative energies (`J`): `energy_generated_j`, `energy_delivered_j`, `energy_shunted_j`, `battery_loss_energy_j`, `energy_deficit_j`, `first_law_energy_balance_j`.
 - Tags: `first_law_energy_balance_tag`, `battery_stored_energy_tag`.
-- Exported heat intervals (`std::vector<HeatLoadPortSample>`): `exported_heat_loads` (only populated for mapped targets).
+- Exported heat intervals (`std::vector<HeatLoadPortSample>`): `exported_heat_loads` — contains **only newly generated intervals from the most recent `run_until()` / `step()` call** (never duplicates prior calls; callers accumulate history if needed).
+- Sub-ULP pending heat export (`std::map<std::pair<std::string, std::string>, double>`): `pending_export_heat_j` (keyed by `(node_id, source_id)`), carrying unflushable sub-ULP heat seamlessly into the next representable interval.
+- Suppression flag: `per_load_heat_suppressed_by_load_shed`.
 
 ### 3.5 Thermal Export Mapping & PV-Loss Scope
 
-- When `battery_loss_node_id` is non-empty, each non-zero-duration segment emits a `HeatLoadPortSample` with `source_id = "eps_battery_loss"` and `power_w = Q_bat_loss`.
-- When `shunt_heat_node_id` is non-empty, each segment emits `source_id = "eps_shunt_dump"` and `power_w = P_shunt`.
-- When `load_heat_fractions` maps a `load_id`, wait — under aggregate-only load shedding (`load_shed_active`), per-load heat is emitted strictly as `fraction * power_w` when `!load_shed_active` (and explicitly documented/tagged or skipped with a warning flag when `load_shed_active`, avoiding fabricated per-load power splits!). For v0.2, export per-load heat only when `p_deficit_w == 0.0`, otherwise omit per-load heat and flag `per_load_heat_suppressed_by_load_shed = true`.
+- Standalone `EpsRunner` validates mapped `node_id` strings are non-empty (`InvalidConfig` if empty when mapping enabled); verifying those IDs exist inside a `ThermalNetwork` is **Phase 5C's (`SystemBudgetRunner`) responsibility**.
+- When `battery_loss_node_id` is non-empty, segments emit `source_id = "eps_battery_loss"` using `Q_bat_loss` (buffered via `pending_export_heat_j` if sub-ULP).
+- When `shunt_heat_node_id` is non-empty, segments emit `source_id = "eps_shunt_dump"` using `P_shunt` (buffered if sub-ULP).
+- When `load_heat_fractions` maps a `load_id`, per-load heat `fraction * power_w` is exported **only** when `p_deficit_w == 0.0`; under aggregate-only load shedding (`p_deficit_w > 0.0`), per-load heat export is omitted and `per_load_heat_suppressed_by_load_shed = true` (prevents fabricating per-load allocation).
 - **PV conversion losses explicitly deferred:** Phase 5B does **not** automatically convert `(1 - eta_pv)` solar irradiance into thermal `HeatLoadPortSample`, preventing double-counting against Phase 5A solar-absorbing surfaces.
 
 ### 3.6 Validation, Ordering & Numerical Failure Behavior
@@ -279,14 +300,19 @@ Tolerance: `tol = first_law_abs_tol_j + first_law_rel_tol * max({1.0, E_gen, E_d
 
 ```text
 physics/environment/
-└── environment_port.hpp         # shared EnvironmentPortSample & validation (re-included by thermal_network.hpp)
+└── environment_port.hpp         # neutral EnvironmentPortStatus, EnvironmentPortSample & validation
+physics/ports/
+└── heat_load_port.hpp           # neutral HeatLoadPortSample (zero thermal dependency)
+physics/thermal/
+└── thermal_network.hpp          # re-includes neutral port headers (Phase 5A API preserved)
 physics/power/
 └── eps_bus.hpp                  # SolarArraySpec, PowerLoadSample, BatterySpec, bus solver, First-Law residual
 simulation/
-├── eps_runner.hpp               # exact event-driven propagator, sub-ULP handling, heat-load export, snapshots
+├── thermal_runner.hpp           # Phase 5A RK45 thermal runner (frozen)
+├── eps_runner.hpp               # exact compensated event-driven propagator, exports, snapshots
 └── system_budget_runner.hpp     # Phase 5C thin read-only adapter (Actuated6DofSnapshot + Env -> 5B -> 5A)
 tests/analytical/
-└── test_eps_bus.cpp             # Vectors 5B-1..5B-2 + 11 edge/boundary/failure/sub-ULP suites
+└── test_eps_bus.cpp             # Vectors 5B-1..5B-2 + boundary/sub-ULP/export/failure suites
 tests/numerical/
 └── test_phase5_coupled.cpp      # Phase 5C orbit-eclipse -> EPS -> thermal node conservation
 ```
@@ -301,9 +327,13 @@ Mandatory Phase 5B acceptance tests (`test_eps_bus.cpp`, preserving all 21 exist
 7. Solar normal rotation and binary eclipse transitions (`shadow_factor ∈ {0, 1}`; reject `0.5`).
 8. Overlapping distinct `load_id` aggregation, deterministic ordering, and same-`load_id` overlap rejection.
 9. Invalid battery bounds, efficiencies, powers, solar geometry, missing `t = 0` env, and zero-duration completion guard.
-10. Environment and load schedule boundary transitions + `max_events` failure snapshot sync.
-11. Sub-ULP saturation at large simulation times (e.g., `t = 1e8 s`) preserving First-Law residual within tolerance without spinning.
-12. First-Law residual verified across multi-event charge → shunt → discharge → load-shed sequences.
+10. Environment and load schedule boundary transitions (including transition exactly at `target_t_s`, asserting `snapshot_boundary_mode`) + `max_events` failure snapshot sync.
+11. Sub-ULP charge saturation at large timestamp (e.g., `t = 1e8 s`): assert exact `time_hi + time_lo` progression, no double-counted elapsed time, and First-Law residual within tolerance.
+12. Sub-ULP discharge saturation with nonzero `P_deficit`: assert `energy_deficit_j` credited accurately alongside all other channels.
+13. Multiple consecutive sub-ULP saturation events preserving total logical elapsed time and energy conservation.
+14. Energy-equivalent thermal export: verify sub-ULP heat enters `pending_export_heat_j`, never emits `[t, t)`, and flushes cleanly into the next representable interval with exact integrated energy.
+15. Repeated `run_until()` calls emit only new intervals (zero duplicates across calls).
+16. First-Law residual verified across multi-event charge → shunt → discharge → load-shed sequences.
 
 ---
 
