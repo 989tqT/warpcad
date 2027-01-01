@@ -157,7 +157,10 @@ public:
             fail_init(map_status(rhs0.status), rhs0.error);
             return;
         }
-        apply_snapshot(rhs0, SimStatus::Ready, {});
+        if (!apply_snapshot(rhs0, SimStatus::Ready, {})) {
+            fail_init(SimStatus::NumericalError, "non-finite thermal snapshot energy or residual");
+            return;
+        }
     }
 
     SimStatus status() const { return status_; }
@@ -217,25 +220,29 @@ public:
                 fail_and_sync(map_status(rhs_f.status), rhs_f.error);
                 return status_;
             }
-            apply_snapshot(rhs_f, SimStatus::Completed, {});
+            if (!apply_snapshot(rhs_f, SimStatus::Completed, {})) {
+                fail_and_sync(SimStatus::NumericalError,
+                              "non-finite thermal snapshot energy or residual");
+                return status_;
+            }
         } else {
             // exact end of final half-open environment interval: reuse last interval for instantaneous display
             const auto* env_prev = find_env_sample_inclusive_end(t_s_);
-            if (env_prev != nullptr) {
-                const auto rhs_f =
-                    physics::evaluate_thermal_rhs(net_, temperatures_k_, env_prev, active_f);
-                if (!rhs_f.ok) {
-                    fail_and_sync(map_status(rhs_f.status), rhs_f.error);
-                    return status_;
-                }
-                apply_snapshot(rhs_f, SimStatus::Completed, {});
-            } else {
-                snap_.status = SimStatus::Completed;
-                snap_.time_s = t_s_;
-                snap_.last_accepted_time_s = t_s_;
-                snap_.temperatures_k = temperatures_k_;
-                snap_.e_boundary_j = e_boundary_j_;
-                snap_.derived_telemetry_valid = false;
+            if (env_prev == nullptr) {
+                fail_and_sync(SimStatus::NumericalError,
+                              "missing environment sample for final thermal telemetry");
+                return status_;
+            }
+            const auto rhs_f =
+                physics::evaluate_thermal_rhs(net_, temperatures_k_, env_prev, active_f);
+            if (!rhs_f.ok) {
+                fail_and_sync(map_status(rhs_f.status), rhs_f.error);
+                return status_;
+            }
+            if (!apply_snapshot(rhs_f, SimStatus::Completed, {})) {
+                fail_and_sync(SimStatus::NumericalError,
+                              "non-finite thermal snapshot energy or residual");
+                return status_;
             }
         }
         status_ = SimStatus::Completed;
@@ -552,7 +559,7 @@ private:
         return SimStatus::Running;
     }
 
-    void apply_snapshot(const physics::ThermalRhsResult& rhs,
+    bool apply_snapshot(const physics::ThermalRhsResult& rhs,
                         SimStatus st,
                         const std::string& err) {
         const std::size_t n = net_.node_count();
@@ -560,15 +567,22 @@ private:
         for (std::size_t i = 0; i < n; ++i) {
             total_e += net_.nodes[i].heat_capacity_j_k * temperatures_k_[i];
         }
+        const double residual = (total_e - initial_energy_j_) - e_boundary_j_;
+        const bool valid = std::isfinite(total_e) && std::isfinite(initial_energy_j_) &&
+                           std::isfinite(e_boundary_j_) && std::isfinite(residual) &&
+                           std::isfinite(rhs.total_q_in_w) && std::isfinite(rhs.total_q_space_w);
+        if (!valid) {
+            return false;
+        }
         snap_.status = st;
         snap_.time_s = t_s_;
         snap_.last_accepted_time_s = t_s_;
-        snap_.derived_telemetry_valid = std::isfinite(total_e) && std::isfinite(e_boundary_j_);
+        snap_.derived_telemetry_valid = true;
         snap_.temperatures_k = temperatures_k_;
         snap_.e_boundary_j = e_boundary_j_;
         snap_.initial_thermal_energy_j = initial_energy_j_;
         snap_.total_thermal_energy_j = total_e;
-        snap_.energy_balance_residual_j = (total_e - initial_energy_j_) - e_boundary_j_;
+        snap_.energy_balance_residual_j = residual;
         snap_.total_q_in_w = rhs.total_q_in_w;
         snap_.total_q_space_w = rhs.total_q_space_w;
         snap_.node_q_sol_w = rhs.node_q_sol_w;
@@ -581,6 +595,7 @@ private:
         snap_.accepted_steps = accepted_steps_;
         snap_.rejected_steps = rejected_steps_;
         snap_.error = err;
+        return true;
     }
 
     void fail_and_sync(SimStatus fail_status, const std::string& err) {
@@ -600,9 +615,7 @@ private:
         }
         const auto active = active_loads_at(t_s_);
         const auto rhs = physics::evaluate_thermal_rhs(net_, temperatures_k_, env_s, active);
-        if (rhs.ok) {
-            apply_snapshot(rhs, fail_status, err);
-        } else {
+        if (!rhs.ok || !apply_snapshot(rhs, fail_status, err)) {
             snap_.derived_telemetry_valid = false;
             snap_.total_thermal_energy_j = 0.0;
             snap_.energy_balance_residual_j = 0.0;

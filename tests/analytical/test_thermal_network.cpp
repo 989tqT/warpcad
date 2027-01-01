@@ -337,6 +337,28 @@ void test_validation_and_failure_guards() {
                     "reject T^4 overflow");
     }
 
+    // non-finite snapshot total energy / residual fails closed with NumericalError
+    {
+        sim::ThermalNetworkConfig ovf;
+        ovf.nodes = {
+            {"a", 1.0e308, 1.0, 0.0, 0.0, 0.0, 0.0},
+            {"b", 1.0e308, 1.0, 0.0, 0.0, 0.0, 0.0},
+        };
+        sim::ThermalRunner r_init_ovf(ovf);
+        expect_true(r_init_ovf.status() == sim::SimStatus::NumericalError &&
+                        !r_init_ovf.snapshot().derived_telemetry_valid,
+                    "reject initial total energy overflow");
+
+        sim::ThermalNetworkConfig run_ovf;
+        run_ovf.nodes = {{"a", 1.0e308, 1.0, 1.0e308, 0.0, 0.0, 0.0}};
+        sim::ThermalRunner r_run_ovf(run_ovf);
+        expect_true(r_run_ovf.status() == sim::SimStatus::Ready, "run_ovf ready");
+        const auto st = r_run_ovf.run_until(1.0);
+        expect_true(st == sim::SimStatus::NumericalError &&
+                        !r_run_ovf.snapshot().derived_telemetry_valid,
+                    "mid-run energy overflow fails closed with NumericalError");
+    }
+
     // stiff link hitting max_total_steps syncs failure snapshot and stays sticky
     {
         auto c = base_cfg();
