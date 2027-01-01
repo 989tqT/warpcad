@@ -970,12 +970,152 @@ void test_failure_and_edge_handling() {
     }
 }
 
+void test_general_rwa_allocation_and_residual() {
+    // 1. four-wheel tetrahedral pyramid satisfies sum(a_i * a_i^t) = (4/3) * i
+    const double s = 1.0 / std::sqrt(3.0);
+    const std::vector<ReactionWheelSpec> pyramid{
+        ReactionWheelSpec::symmetric("pw0", {s, s, s}, 1.0, 10.0),
+        ReactionWheelSpec::symmetric("pw1", {s, -s, -s}, 1.0, 10.0),
+        ReactionWheelSpec::symmetric("pw2", {-s, s, -s}, 1.0, 10.0),
+        ReactionWheelSpec::symmetric("pw3", {-s, -s, s}, 1.0, 10.0),
+    };
+    const std::vector<double> h_zero(4, 0.0);
+    const Vec3 cmd_pyr{0.4, -0.3, 0.2};
+    const auto alloc_pyr = warpcad::physics::allocate_reaction_wheel_torque(pyramid, h_zero, cmd_pyr);
+    expect_true(alloc_pyr.ok && !alloc_pyr.any_torque_saturated &&
+                    !alloc_pyr.any_momentum_saturated && !alloc_pyr.allocation_saturated,
+                "pyramid unsaturated allocation ok");
+    expect_vec_near(alloc_pyr.tau_rw_on_sc_b_n_m, cmd_pyr, 1e-13,
+                    "pyramid achieved torque equals cmd not 4/3 cmd");
+    expect_vec_near(alloc_pyr.residual_torque_b_n_m, {}, 1e-13,
+                    "pyramid residual torque zero");
+    // minimum-norm inverse satisfies t_i = (3/4) * dot(a_i, cmd)
+    for (std::size_t i = 0; i < 4; ++i) {
+        const double expected = 0.75 * pyramid[i].spin_axis_b.dot(cmd_pyr);
+        expect_near(alloc_pyr.wheel_torque_cmds_n_m[i], expected, 1e-13,
+                    "pyramid min-norm wheel share");
+    }
+
+    // coupled runner with 4-wheel pyramid delivers exact pd torque with zero residual
+    const Mat3 i_cm = Mat3::diagonal(120.0, 150.0, 180.0);
+    ComponentNode hull;
+    hull.id = "hull";
+    hull.dry_mass = {400.0, {}, i_cm};
+    SpacecraftAssembly sc({hull}, {});
+
+    Actuated6DofConfig c_pyr;
+    c_pyr.rotational_mode = ActuatedRotationalMode::ConstantInertia;
+    c_pyr.initial_q_bi = Quat::from_axis_angle({1.0, -0.5, 0.8}, 0.7);
+    c_pyr.initial_omega_b_rad_s = {0.01, -0.02, 0.015};
+    c_pyr.reaction_wheels = pyramid;
+    c_pyr.initial_wheel_momenta_n_m_s = h_zero;
+    c_pyr.attitude_mode = AttitudeControlMode::PdToReactionWheels;
+    c_pyr.pd_controller.gains = {{2.0, 2.0, 2.0}, {10.0, 10.0, 10.0}, 0.0};
+    c_pyr.pd_controller.q_des_bi = Quat::identity();
+    c_pyr.rk45.rtol = 1e-10;
+    Actuated6DofRunner r_pyr(sc, c_pyr);
+    const auto sp0 = r_pyr.snapshot();
+    expect_vec_near(sp0.tau_rw_b_n_m, sp0.tau_pd_b_n_m, 1e-13,
+                    "runner pyramid tau_rw matches tau_pd");
+    expect_vec_near(sp0.rwa_residual_torque_b_n_m, {}, 1e-13,
+                    "runner pyramid zero rwa residual");
+    expect_true(!sp0.rwa_allocation_saturated, "runner pyramid not allocation saturated");
+    run_checked(r_pyr, 60.0, "runner pyramid settle");
+    const auto spf = r_pyr.snapshot();
+    const double dl_pyr = (spf.spin_angular_momentum_i - sp0.spin_angular_momentum_i).norm() /
+                          sp0.spin_angular_momentum_i.norm();
+    expect_true(std::isfinite(dl_pyr) && dl_pyr <= 1e-10, "runner pyramid L_sys conserved");
+    expect_true(std::abs(spf.state.q_bi.w) > 0.99, "runner pyramid attitude converges");
+
+    // 2. parallel wheel pair delivers exact requested x torque and exposes off-axis residual
+    const std::vector<ReactionWheelSpec> parallel{
+        ReactionWheelSpec::symmetric("par0", {1.0, 0.0, 0.0}, 1.5, 10.0),
+        ReactionWheelSpec::symmetric("par1", {1.0, 0.0, 0.0}, 1.5, 10.0),
+    };
+    const auto alloc_par = warpcad::physics::allocate_reaction_wheel_torque(
+        parallel, {0.0, 0.0}, {2.0, 0.5, 0.0});
+    expect_true(alloc_par.ok && !alloc_par.any_torque_saturated &&
+                    !alloc_par.any_momentum_saturated && alloc_par.allocation_saturated,
+                "parallel pair feasible x with off-axis residual");
+    expect_near(alloc_par.wheel_torque_cmds_n_m[0], 1.0, 1e-13, "parallel share 0");
+    expect_near(alloc_par.wheel_torque_cmds_n_m[1], 1.0, 1e-13, "parallel share 1");
+    expect_vec_near(alloc_par.tau_rw_on_sc_b_n_m, {2.0, 0.0, 0.0}, 1e-13,
+                    "parallel achieved torque not doubled");
+    expect_vec_near(alloc_par.residual_torque_b_n_m, {0.0, 0.5, 0.0}, 1e-13,
+                    "parallel off-axis residual exact");
+
+    // parallel pair with wheel 0 at h_min redistributes positive demand to wheel 1
+    const auto alloc_par_sat = warpcad::physics::allocate_reaction_wheel_torque(
+        parallel, {-10.0, 0.0}, {2.5, 0.0, 0.0});
+    expect_true(alloc_par_sat.ok && alloc_par_sat.any_momentum_saturated &&
+                    alloc_par_sat.any_torque_saturated && alloc_par_sat.allocation_saturated,
+                "parallel momentum+torque saturation flags");
+    expect_near(alloc_par_sat.wheel_torque_cmds_n_m[0], 0.0, 0.0,
+                "parallel lower-bound wheel locked zero");
+    expect_near(alloc_par_sat.wheel_torque_cmds_n_m[1], 1.5, 1e-13,
+                "parallel free wheel hits max torque");
+    expect_vec_near(alloc_par_sat.tau_rw_on_sc_b_n_m, {1.5, 0.0, 0.0}, 1e-13,
+                    "parallel saturated achieved torque");
+    expect_vec_near(alloc_par_sat.residual_torque_b_n_m, {1.0, 0.0, 0.0}, 1e-13,
+                    "parallel saturated residual torque");
+
+    // 3. pyramid single-wheel motor saturation redistributes to remaining 3 wheels with zero residual
+    const Vec3 cmd_redist = pyramid[0].spin_axis_b * 1.4;
+    const auto alloc_redist =
+        warpcad::physics::allocate_reaction_wheel_torque(pyramid, h_zero, cmd_redist);
+    expect_true(alloc_redist.ok && alloc_redist.any_torque_saturated &&
+                    !alloc_redist.any_momentum_saturated && !alloc_redist.allocation_saturated,
+                "pyramid motor sat redistributes with zero residual");
+    expect_near(alloc_redist.wheel_torque_cmds_n_m[0], 1.0, 1e-13,
+                "pyramid saturated wheel clamped at max");
+    expect_vec_near(alloc_redist.tau_rw_on_sc_b_n_m, cmd_redist, 1e-12,
+                    "pyramid redistributed torque matches cmd");
+    expect_vec_near(alloc_redist.residual_torque_b_n_m, {}, 1e-12,
+                    "pyramid redistributed residual zero");
+
+    // 4. pyramid over-capacity demand exposes nonzero residual
+    const Vec3 cmd_over{5.0, 0.0, 0.0};
+    const auto alloc_over =
+        warpcad::physics::allocate_reaction_wheel_torque(pyramid, h_zero, cmd_over);
+    expect_true(alloc_over.ok && alloc_over.any_torque_saturated && alloc_over.allocation_saturated,
+                "pyramid over-capacity flags saturated");
+    expect_true(alloc_over.residual_torque_b_n_m.norm() > 1.0,
+                "pyramid over-capacity nonzero residual");
+    expect_vec_near(alloc_over.residual_torque_b_n_m,
+                    cmd_over - alloc_over.tau_rw_on_sc_b_n_m, 1e-12,
+                    "pyramid over-capacity residual identity");
+
+    // 5. pyramid wheel 0 at h_max redistributes negative torque without losing cmd
+    const std::vector<double> h_pw0_hi{10.0, 0.0, 0.0, 0.0};
+    const Vec3 cmd_mom = pyramid[0].spin_axis_b * (-0.5);
+    const auto alloc_mom =
+        warpcad::physics::allocate_reaction_wheel_torque(pyramid, h_pw0_hi, cmd_mom);
+    expect_true(alloc_mom.ok && alloc_mom.any_momentum_saturated &&
+                    !alloc_mom.allocation_saturated,
+                "pyramid mom sat redistributes with zero residual");
+    expect_near(alloc_mom.wheel_torque_cmds_n_m[0], 0.0, 0.0,
+                "pyramid h_max wheel locked zero");
+    expect_vec_near(alloc_mom.tau_rw_on_sc_b_n_m, cmd_mom, 1e-12,
+                    "pyramid mom redistributed torque matches cmd");
+
+    // 6. extreme magnitude overflow guards (mirrors rcs allocator contract)
+    const auto alloc_huge = warpcad::physics::allocate_reaction_wheel_torque(
+        {}, {}, {1.0e308, 1.0e308, 1.0e308});
+    expect_true(alloc_huge.ok && alloc_huge.allocation_saturated,
+                "rwa empty huge representable command saturated");
+    const auto alloc_ovf = warpcad::physics::allocate_reaction_wheel_torque(
+        {}, {}, {1.5e308, 1.5e308, 1.5e308});
+    expect_true(!alloc_ovf.ok && alloc_ovf.status == warpcad::physics::ActuatorStatus::NumericalError,
+                "rwa overflow command magnitude rejected");
+}
+
 } // namespace
 
 int main() {
     test_state_dimension_and_determinism();
     test_torque_free_constant_inertia_rwa();
     test_pd_attitude_control_driving_rwa();
+    test_general_rwa_allocation_and_residual();
     test_coupled_variable_mass_burn_finite_area_and_idot();
     test_coupled_orbital_perturbations();
     test_rcs_allocation_coupled_variable_mass();

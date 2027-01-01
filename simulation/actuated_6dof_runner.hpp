@@ -187,6 +187,7 @@ struct Actuated6DofSnapshot {
     bool uses_point_exit_approx = false;
     bool rwa_torque_saturated = false;
     bool rwa_momentum_saturated = false;
+    bool rwa_allocation_saturated = false;
     bool rcs_saturated = false;
     bool pd_saturated = false;
     bool drag_active = false;
@@ -208,6 +209,7 @@ struct Actuated6DofSnapshot {
     math::Vec3 tau_drag_b_n_m{};
     math::Vec3 tau_gg_b_n_m{};
     math::Vec3 tau_ext_b_n_m{};
+    math::Vec3 rwa_residual_torque_b_n_m{};
     math::Vec3 rcs_residual_torque_b_n_m{};
     math::Vec3 net_force_b_n{};
     math::Vec3 net_force_i_n{};
@@ -217,8 +219,10 @@ struct Actuated6DofSnapshot {
     math::Vec3 orbital_angular_momentum_i{};
     math::Vec3 spin_angular_momentum_i{};
     math::Vec3 bus_spin_angular_momentum_i{};
+    // bus-only rotational kinetic energy (excludes rotor spin ke; reaction wheel spec lacks rotor inertia)
     double rotational_kinetic_energy_j = 0.0;
     double orbital_specific_energy_j_kg = 0.0;
+    // orbital + bus rotational energy (excludes wheel rotor spin kinetic energy)
     double total_mechanical_energy_j = 0.0;
     double max_quat_norm_drift = 0.0;
     std::vector<bool> tank_depleted{};
@@ -628,6 +632,7 @@ private:
         math::Vec3 tau_drag_b{};
         math::Vec3 tau_gg_b{};
         math::Vec3 tau_ext_b{};
+        math::Vec3 rwa_residual_b{};
         math::Vec3 rcs_residual_b{};
         math::Vec3 net_force_b{};
         math::Vec3 net_force_i{};
@@ -636,6 +641,7 @@ private:
         bool uses_point_exit_approx = false;
         bool rwa_torque_saturated = false;
         bool rwa_momentum_saturated = false;
+        bool rwa_allocation_saturated = false;
         bool rcs_saturated = false;
         bool pd_saturated = false;
         bool drag_active = false;
@@ -1016,9 +1022,10 @@ private:
             out.mass_state = mass_state_;
         }
 
-        // 3. pd attitude controller
+        // 3. pd attitude controller & 4. reaction wheel assembly
         std::vector<double> rw_cmds(config_.reaction_wheels.size(), 0.0);
         math::Vec3 rcs_cmd_b{};
+        std::vector<double> wheel_h_dot(config_.reaction_wheels.size(), 0.0);
         if (config_.attitude_mode != AttitudeControlMode::None) {
             const auto pd_res = physics::evaluate_pd_attitude_control(
                 config_.pd_controller.gains, config_.pd_controller.q_des_bi, q_u, y.omega_b,
@@ -1030,35 +1037,55 @@ private:
             out.tau_pd_b = pd_res.tau_cmd_b_n_m;
             out.pd_saturated = pd_res.saturated;
             if (config_.attitude_mode == AttitudeControlMode::PdToReactionWheels) {
-                for (std::size_t w = 0; w < config_.reaction_wheels.size(); ++w) {
-                    const double norm = config_.reaction_wheels[w].spin_axis_b.norm();
-                    const math::Vec3 a_hat = config_.reaction_wheels[w].spin_axis_b / norm;
-                    rw_cmds[w] = pd_res.tau_cmd_b_n_m.dot(a_hat);
+                const auto rw_alloc = physics::allocate_reaction_wheel_torque(
+                    config_.reaction_wheels, y.wheel_momenta_n_m_s, pd_res.tau_cmd_b_n_m);
+                if (!rw_alloc.ok) {
+                    out.error = rw_alloc.error;
+                    return false;
                 }
-            } else if (config_.attitude_mode == AttitudeControlMode::PdToRcs) {
-                rcs_cmd_b = pd_res.tau_cmd_b_n_m;
+                out.h_w_b = rw_alloc.h_w_total_b_n_m_s;
+                out.tau_rw_b = rw_alloc.tau_rw_on_sc_b_n_m;
+                out.rwa_residual_b = rw_alloc.residual_torque_b_n_m;
+                out.rwa_torque_saturated = rw_alloc.any_torque_saturated;
+                out.rwa_momentum_saturated = rw_alloc.any_momentum_saturated;
+                out.rwa_allocation_saturated = rw_alloc.allocation_saturated;
+                wheel_h_dot = rw_alloc.h_dot_n_m_s_per_s;
+            } else {
+                if (config_.attitude_mode == AttitudeControlMode::PdToRcs) {
+                    rcs_cmd_b = pd_res.tau_cmd_b_n_m;
+                }
+                if (!config_.reaction_wheels.empty()) {
+                    const auto rw_res = physics::aggregate_reaction_wheels(
+                        config_.reaction_wheels, y.wheel_momenta_n_m_s, rw_cmds);
+                    if (!rw_res.ok) {
+                        out.error = rw_res.error;
+                        return false;
+                    }
+                    out.h_w_b = rw_res.h_w_total_b_n_m_s;
+                    out.tau_rw_b = rw_res.tau_rw_on_sc_b_n_m;
+                    out.rwa_torque_saturated = rw_res.any_torque_saturated;
+                    out.rwa_momentum_saturated = rw_res.any_momentum_saturated;
+                    wheel_h_dot = rw_res.h_dot_n_m_s_per_s;
+                }
             }
         } else {
             if (!config_.open_loop_wheel_torques_n_m.empty()) {
                 rw_cmds = config_.open_loop_wheel_torques_n_m;
             }
             rcs_cmd_b = config_.open_loop_rcs_torque_b_n_m;
-        }
-
-        // 4. reaction wheel assembly
-        std::vector<double> wheel_h_dot(config_.reaction_wheels.size(), 0.0);
-        if (!config_.reaction_wheels.empty()) {
-            const auto rw_res = physics::aggregate_reaction_wheels(
-                config_.reaction_wheels, y.wheel_momenta_n_m_s, rw_cmds);
-            if (!rw_res.ok) {
-                out.error = rw_res.error;
-                return false;
+            if (!config_.reaction_wheels.empty()) {
+                const auto rw_res = physics::aggregate_reaction_wheels(
+                    config_.reaction_wheels, y.wheel_momenta_n_m_s, rw_cmds);
+                if (!rw_res.ok) {
+                    out.error = rw_res.error;
+                    return false;
+                }
+                out.h_w_b = rw_res.h_w_total_b_n_m_s;
+                out.tau_rw_b = rw_res.tau_rw_on_sc_b_n_m;
+                out.rwa_torque_saturated = rw_res.any_torque_saturated;
+                out.rwa_momentum_saturated = rw_res.any_momentum_saturated;
+                wheel_h_dot = rw_res.h_dot_n_m_s_per_s;
             }
-            out.h_w_b = rw_res.h_w_total_b_n_m_s;
-            out.tau_rw_b = rw_res.tau_rw_on_sc_b_n_m;
-            out.rwa_torque_saturated = rw_res.any_torque_saturated;
-            out.rwa_momentum_saturated = rw_res.any_momentum_saturated;
-            wheel_h_dot = rw_res.h_dot_n_m_s_per_s;
         }
 
         // 5. main thrusters and nozzle exit flux specs
@@ -1320,6 +1347,7 @@ private:
         snap_.uses_point_exit_approx = b.uses_point_exit_approx;
         snap_.rwa_torque_saturated = b.rwa_torque_saturated;
         snap_.rwa_momentum_saturated = b.rwa_momentum_saturated;
+        snap_.rwa_allocation_saturated = b.rwa_allocation_saturated;
         snap_.rcs_saturated = b.rcs_saturated;
         snap_.pd_saturated = b.pd_saturated;
         snap_.drag_active = b.drag_active;
@@ -1340,6 +1368,7 @@ private:
         snap_.tau_drag_b_n_m = b.tau_drag_b;
         snap_.tau_gg_b_n_m = b.tau_gg_b;
         snap_.tau_ext_b_n_m = b.tau_ext_b;
+        snap_.rwa_residual_torque_b_n_m = b.rwa_residual_b;
         snap_.rcs_residual_torque_b_n_m = b.rcs_residual_b;
         snap_.net_force_b_n = b.net_force_b;
         snap_.net_force_i_n = b.net_force_i;
@@ -1392,6 +1421,7 @@ private:
         snap_.tau_drag_b_n_m = {};
         snap_.tau_gg_b_n_m = {};
         snap_.tau_ext_b_n_m = {};
+        snap_.rwa_residual_torque_b_n_m = {};
         snap_.rcs_residual_torque_b_n_m = {};
         snap_.net_force_b_n = {};
         snap_.net_force_i_n = {};
@@ -1408,6 +1438,7 @@ private:
         snap_.uses_point_exit_approx = false;
         snap_.rwa_torque_saturated = false;
         snap_.rwa_momentum_saturated = false;
+        snap_.rwa_allocation_saturated = false;
         snap_.rcs_saturated = false;
         snap_.pd_saturated = false;
         snap_.drag_active = false;

@@ -1,8 +1,10 @@
 #pragma once
 
+#include "core/math/mat3.hpp"
 #include "core/math/vec3.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <set>
 #include <string>
@@ -78,6 +80,20 @@ struct ReactionWheelAggregateResult {
     std::vector<double> h_dot_n_m_s_per_s{};
     bool any_torque_saturated = false;
     bool any_momentum_saturated = false;
+    std::string error{};
+};
+
+struct ReactionWheelAllocationResult {
+    bool ok = false;
+    ActuatorStatus status = ActuatorStatus::InvalidInput;
+    std::vector<double> wheel_torque_cmds_n_m{}; // allocated per-wheel motor torques onto sc
+    math::Vec3 h_w_total_b_n_m_s{};              // sum_w h_w * a_w,b
+    math::Vec3 tau_rw_on_sc_b_n_m{};             // achieved sum_w tau_eff_w * a_w,b
+    math::Vec3 residual_torque_b_n_m{};          // tau_cmd_b_n_m - tau_rw_on_sc_b_n_m
+    std::vector<double> h_dot_n_m_s_per_s{};
+    bool any_torque_saturated = false;
+    bool any_momentum_saturated = false;
+    bool allocation_saturated = false;           // true when residual exceeds tolerance
     std::string error{};
 };
 
@@ -178,6 +194,325 @@ inline ReactionWheelAggregateResult aggregate_reaction_wheels(
 
     out.ok = true;
     out.status = ActuatorStatus::Ok;
+    return out;
+}
+
+namespace detail {
+
+// scale-normalized jacobi pseudoinverse solve for symmetric psd 3x3 gram matrix g
+inline bool solve_symmetric_psd_pinv(const math::Mat3& g,
+                                     const math::Vec3& rhs,
+                                     math::Vec3& out_v,
+                                     std::string& error_out) {
+    if (!g.is_finite() || !rhs.is_finite()) {
+        error_out = "non-finite input to reaction wheel pseudoinverse solve";
+        return false;
+    }
+    const double scale = g.max_abs_entry();
+    if (scale == 0.0) {
+        out_v = {};
+        return true;
+    }
+
+    math::Mat3 a;
+    for (std::size_t r = 0; r < 3; ++r) {
+        for (std::size_t c = 0; c < 3; ++c) {
+            a(r, c) = g(r, c) / scale;
+        }
+    }
+    a(1, 0) = a(0, 1) = 0.5 * (a(0, 1) + a(1, 0));
+    a(2, 0) = a(0, 2) = 0.5 * (a(0, 2) + a(2, 0));
+    a(2, 1) = a(1, 2) = 0.5 * (a(1, 2) + a(2, 1));
+
+    math::Mat3 q = math::Mat3::identity();
+    bool converged = false;
+    constexpr int kMaxIter = 64;
+    for (int iter = 0; iter < kMaxIter; ++iter) {
+        std::size_t p = 0;
+        std::size_t qq = 1;
+        double max_off = std::abs(a(0, 1));
+        if (std::abs(a(0, 2)) > max_off) {
+            p = 0;
+            qq = 2;
+            max_off = std::abs(a(0, 2));
+        }
+        if (std::abs(a(1, 2)) > max_off) {
+            p = 1;
+            qq = 2;
+            max_off = std::abs(a(1, 2));
+        }
+        if (max_off <= 1e-15) {
+            converged = true;
+            break;
+        }
+
+        const double app = a(p, p);
+        const double aqq = a(qq, qq);
+        const double apq = a(p, qq);
+        const double phi = 0.5 * std::atan2(2.0 * apq, aqq - app);
+        const double c = std::cos(phi);
+        const double s = std::sin(phi);
+
+        const std::size_t r = 3 - p - qq;
+        const double arp = a(r, p);
+        const double arq = a(r, qq);
+        a(p, p) = c * c * app - 2.0 * s * c * apq + s * s * aqq;
+        a(qq, qq) = s * s * app + 2.0 * s * c * apq + c * c * aqq;
+        a(p, qq) = 0.0;
+        a(qq, p) = 0.0;
+        a(r, p) = a(p, r) = c * arp - s * arq;
+        a(r, qq) = a(qq, r) = s * arp + c * arq;
+
+        for (std::size_t row = 0; row < 3; ++row) {
+            const double qrp = q(row, p);
+            const double qrq = q(row, qq);
+            q(row, p) = c * qrp - s * qrq;
+            q(row, qq) = s * qrp + c * qrq;
+        }
+    }
+
+    if (!converged) {
+        error_out = "reaction wheel jacobi eigensolver failed to converge";
+        return false;
+    }
+
+    const double scaled_trace = g.trace() / scale;
+    const double eig_trace = a(0, 0) + a(1, 1) + a(2, 2);
+    if (!std::isfinite(eig_trace) || std::abs(eig_trace - scaled_trace) > 1e-11) {
+        error_out = "reaction wheel jacobi eigensolver failed trace check";
+        return false;
+    }
+
+    const std::array<double, 3> eig_vals{a(0, 0) * scale, a(1, 1) * scale, a(2, 2) * scale};
+    double lambda_max = 0.0;
+    for (double lv : eig_vals) {
+        if (!std::isfinite(lv)) {
+            error_out = "non-finite eigenvalue in reaction wheel allocator";
+            return false;
+        }
+        if (lv > lambda_max) {
+            lambda_max = lv;
+        }
+    }
+    if (lambda_max <= 0.0) {
+        out_v = {};
+        return true;
+    }
+
+    const double cutoff = 1e-12 * lambda_max;
+    math::Vec3 v{};
+    for (std::size_t i = 0; i < 3; ++i) {
+        if (eig_vals[i] <= cutoff) {
+            continue;
+        }
+        const math::Vec3 col{q(0, i), q(1, i), q(2, i)};
+        const double proj = col.dot(rhs);
+        const double coeff = proj / eig_vals[i];
+        if (!std::isfinite(proj) || !std::isfinite(coeff)) {
+            error_out = "non-finite projection in reaction wheel allocator";
+            return false;
+        }
+        v += col * coeff;
+    }
+    if (!v.is_finite()) {
+        error_out = "non-finite solution vector in reaction wheel allocator";
+        return false;
+    }
+    out_v = v;
+    return true;
+}
+
+} // namespace detail
+
+// deterministic active-set bounded minimum-norm least-squares allocator for general rwa geometry
+// handles orthogonal, redundant pyramid, parallel, skewed, rank-deficient, and bound-limited arrays
+inline ReactionWheelAllocationResult allocate_reaction_wheel_torque(
+    const std::vector<ReactionWheelSpec>& specs,
+    const std::vector<double>& wheel_momenta_n_m_s,
+    const math::Vec3& tau_cmd_b_n_m) {
+    ReactionWheelAllocationResult out;
+    if (specs.size() != wheel_momenta_n_m_s.size()) {
+        out.status = ActuatorStatus::InvalidInput;
+        out.error = "reaction wheel vector size mismatch";
+        return out;
+    }
+    if (!tau_cmd_b_n_m.is_finite()) {
+        out.status = ActuatorStatus::NumericalError;
+        out.error = "non-finite reaction wheel commanded body torque";
+        return out;
+    }
+    const double cmd_norm = std::hypot(tau_cmd_b_n_m.x, tau_cmd_b_n_m.y, tau_cmd_b_n_m.z);
+    if (!std::isfinite(cmd_norm)) {
+        out.status = ActuatorStatus::NumericalError;
+        out.error = "non-finite reaction wheel command torque magnitude";
+        return out;
+    }
+
+    const std::size_t n = specs.size();
+    std::set<std::string, std::less<>> seen_ids;
+    std::vector<math::Vec3> axes(n);
+    std::vector<double> ell(n, 0.0);
+    std::vector<double> hi(n, 0.0);
+    std::vector<bool> at_high(n, false);
+    std::vector<bool> at_low(n, false);
+
+    for (std::size_t i = 0; i < n; ++i) {
+        if (!seen_ids.insert(specs[i].id).second) {
+            out.status = ActuatorStatus::InvalidInput;
+            out.error = "duplicate reaction wheel id: " + specs[i].id;
+            return out;
+        }
+        out.status = specs[i].validate(axes[i], out.error);
+        if (out.status != ActuatorStatus::Ok) {
+            return out;
+        }
+        const double hw = wheel_momenta_n_m_s[i];
+        if (!std::isfinite(hw)) {
+            out.status = ActuatorStatus::NumericalError;
+            out.error = "non-finite reaction wheel momentum for id: " + specs[i].id;
+            return out;
+        }
+        if (hw < specs[i].h_min_n_m_s || hw > specs[i].h_max_n_m_s) {
+            out.status = ActuatorStatus::InvalidInput;
+            out.error = "reaction wheel momentum outside [h_min, h_max] for id: " + specs[i].id;
+            return out;
+        }
+        at_high[i] = (hw >= specs[i].h_max_n_m_s);
+        at_low[i] = (hw <= specs[i].h_min_n_m_s);
+        // h_dot = -tau_eff so upper momentum limit forbids negative tau_eff and lower forbids positive
+        ell[i] = at_high[i] ? 0.0 : -specs[i].max_torque_n_m;
+        hi[i] = at_low[i] ? 0.0 : specs[i].max_torque_n_m;
+    }
+
+    std::vector<double> tau(n, 0.0);
+    std::vector<bool> fixed(n, false);
+    bool bound_torque_sat = false;
+    bool bound_mom_sat = false;
+
+    if (cmd_norm > 0.0 && n > 0) {
+        for (std::size_t i = 0; i < n; ++i) {
+            if (ell[i] >= hi[i]) {
+                fixed[i] = true;
+                tau[i] = 0.0;
+                if (axes[i].dot(tau_cmd_b_n_m) != 0.0) {
+                    bound_mom_sat = true;
+                }
+            }
+        }
+
+        // strictly bounded: each iteration either completes or locks one free wheel
+        for (std::size_t iter = 0; iter <= n; ++iter) {
+            math::Vec3 rhs = tau_cmd_b_n_m;
+            math::Mat3 g = math::Mat3::zero();
+            std::size_t free_count = 0;
+            for (std::size_t i = 0; i < n; ++i) {
+                if (fixed[i]) {
+                    rhs -= axes[i] * tau[i];
+                } else {
+                    g = g + math::Mat3::outer(axes[i], axes[i]);
+                    ++free_count;
+                }
+            }
+            if (!rhs.is_finite() || !g.is_finite()) {
+                out.status = ActuatorStatus::NumericalError;
+                out.error = "non-finite residual or gram matrix in reaction wheel allocator";
+                return out;
+            }
+            if (free_count == 0) {
+                break;
+            }
+
+            math::Vec3 v{};
+            if (!detail::solve_symmetric_psd_pinv(g, rhs, v, out.error)) {
+                out.status = ActuatorStatus::NumericalError;
+                return out;
+            }
+
+            std::size_t worst_idx = n;
+            double worst_viol = 0.0;
+            double worst_bound = 0.0;
+            bool worst_is_mom = false;
+            std::vector<double> cand(n, 0.0);
+
+            for (std::size_t i = 0; i < n; ++i) {
+                if (fixed[i]) {
+                    continue;
+                }
+                const double t_i = axes[i].dot(v);
+                if (!std::isfinite(t_i)) {
+                    out.status = ActuatorStatus::NumericalError;
+                    out.error = "non-finite candidate wheel torque in reaction wheel allocator";
+                    return out;
+                }
+                cand[i] = t_i;
+                if (t_i < ell[i]) {
+                    const double viol = ell[i] - t_i;
+                    if (viol > worst_viol) {
+                        worst_viol = viol;
+                        worst_idx = i;
+                        worst_bound = ell[i];
+                        worst_is_mom = at_high[i];
+                    }
+                } else if (t_i > hi[i]) {
+                    const double viol = t_i - hi[i];
+                    if (viol > worst_viol) {
+                        worst_viol = viol;
+                        worst_idx = i;
+                        worst_bound = hi[i];
+                        worst_is_mom = at_low[i];
+                    }
+                }
+            }
+
+            if (worst_idx == n) {
+                for (std::size_t i = 0; i < n; ++i) {
+                    if (!fixed[i]) {
+                        tau[i] = cand[i];
+                    }
+                }
+                break;
+            }
+
+            fixed[worst_idx] = true;
+            tau[worst_idx] = worst_bound;
+            if (worst_is_mom) {
+                bound_mom_sat = true;
+            } else {
+                bound_torque_sat = true;
+            }
+        }
+    }
+
+    const auto agg = aggregate_reaction_wheels(specs, wheel_momenta_n_m_s, tau);
+    if (!agg.ok) {
+        out.status = agg.status;
+        out.error = agg.error;
+        return out;
+    }
+
+    const math::Vec3 residual = tau_cmd_b_n_m - agg.tau_rw_on_sc_b_n_m;
+    if (!residual.is_finite()) {
+        out.status = ActuatorStatus::NumericalError;
+        out.error = "non-finite reaction wheel residual torque";
+        return out;
+    }
+    const double residual_norm = std::hypot(residual.x, residual.y, residual.z);
+    if (!std::isfinite(residual_norm)) {
+        out.status = ActuatorStatus::NumericalError;
+        out.error = "non-finite reaction wheel residual torque magnitude";
+        return out;
+    }
+
+    out.ok = true;
+    out.status = ActuatorStatus::Ok;
+    out.wheel_torque_cmds_n_m = std::move(tau);
+    out.h_w_total_b_n_m_s = agg.h_w_total_b_n_m_s;
+    out.tau_rw_on_sc_b_n_m = agg.tau_rw_on_sc_b_n_m;
+    out.residual_torque_b_n_m = residual;
+    out.h_dot_n_m_s_per_s = agg.h_dot_n_m_s_per_s;
+    out.any_torque_saturated = agg.any_torque_saturated || bound_torque_sat;
+    out.any_momentum_saturated = agg.any_momentum_saturated || bound_mom_sat;
+    out.allocation_saturated = (residual_norm > 1e-12 * std::max(1.0, cmd_norm));
     return out;
 }
 
