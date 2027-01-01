@@ -324,8 +324,9 @@ inline bool solve_symmetric_psd_pinv(const math::Mat3& g,
 
 } // namespace detail
 
-// deterministic active-set bounded minimum-norm least-squares allocator for general rwa geometry
-// handles orthogonal, redundant pyramid, parallel, skewed, rank-deficient, and bound-limited arrays
+// deterministic kkt-aware bounded-variable least-squares (bvls) rwa allocator
+// primary objective: min_{ell_i <= tau_i <= hi_i} 0.5 * ||A * tau - tau_cmd||^2
+// secondary objective: returns unconstrained minimum-norm solution when feasible in phase 1
 inline ReactionWheelAllocationResult allocate_reaction_wheel_torque(
     const std::vector<ReactionWheelSpec>& specs,
     const std::vector<double>& wheel_momenta_n_m_s,
@@ -355,6 +356,7 @@ inline ReactionWheelAllocationResult allocate_reaction_wheel_torque(
     std::vector<double> hi(n, 0.0);
     std::vector<bool> at_high(n, false);
     std::vector<bool> at_low(n, false);
+    double max_bound = 0.0;
 
     for (std::size_t i = 0; i < n; ++i) {
         if (!seen_ids.insert(specs[i].id).second) {
@@ -382,103 +384,259 @@ inline ReactionWheelAllocationResult allocate_reaction_wheel_torque(
         // h_dot = -tau_eff so upper momentum limit forbids negative tau_eff and lower forbids positive
         ell[i] = at_high[i] ? 0.0 : -specs[i].max_torque_n_m;
         hi[i] = at_low[i] ? 0.0 : specs[i].max_torque_n_m;
+        max_bound = std::max({max_bound, std::abs(ell[i]), std::abs(hi[i])});
     }
 
     std::vector<double> tau(n, 0.0);
-    std::vector<bool> fixed(n, false);
     bool bound_torque_sat = false;
     bool bound_mom_sat = false;
 
     if (cmd_norm > 0.0 && n > 0) {
+        const double scale = std::max(cmd_norm, max_bound);
+        if (!std::isfinite(scale) || scale <= 0.0) {
+            out.status = ActuatorStatus::NumericalError;
+            out.error = "invalid scale in reaction wheel allocator";
+            return out;
+        }
+
+        const math::Vec3 bs = tau_cmd_b_n_m / scale;
+        const double bs_norm = std::hypot(bs.x, bs.y, bs.z);
+        std::vector<double> ls(n, 0.0);
+        std::vector<double> us(n, 0.0);
+        // state: -1 at lower bound, 0 free, +1 at upper bound, 2 permanently locked (ell >= hi)
+        std::vector<int> state(n, 0);
+        math::Mat3 g0 = math::Mat3::zero();
+        std::size_t unlocked_count = 0;
+
         for (std::size_t i = 0; i < n; ++i) {
-            if (ell[i] >= hi[i]) {
-                fixed[i] = true;
-                tau[i] = 0.0;
-                if (axes[i].dot(tau_cmd_b_n_m) != 0.0) {
+            ls[i] = ell[i] / scale;
+            us[i] = hi[i] / scale;
+            if (ls[i] >= us[i]) {
+                state[i] = 2;
+                if (axes[i].dot(bs) != 0.0) {
                     bound_mom_sat = true;
                 }
+            } else {
+                g0 = g0 + math::Mat3::outer(axes[i], axes[i]);
+                ++unlocked_count;
             }
         }
 
-        // strictly bounded: each iteration either completes or locks one free wheel
-        for (std::size_t iter = 0; iter <= n; ++iter) {
-            math::Vec3 rhs = tau_cmd_b_n_m;
-            math::Mat3 g = math::Mat3::zero();
-            std::size_t free_count = 0;
-            for (std::size_t i = 0; i < n; ++i) {
-                if (fixed[i]) {
-                    rhs -= axes[i] * tau[i];
-                } else {
-                    g = g + math::Mat3::outer(axes[i], axes[i]);
-                    ++free_count;
-                }
-            }
-            if (!rhs.is_finite() || !g.is_finite()) {
-                out.status = ActuatorStatus::NumericalError;
-                out.error = "non-finite residual or gram matrix in reaction wheel allocator";
-                return out;
-            }
-            if (free_count == 0) {
-                break;
-            }
-
-            math::Vec3 v{};
-            if (!detail::solve_symmetric_psd_pinv(g, rhs, v, out.error)) {
+        if (unlocked_count > 0) {
+            // phase 1: unconstrained minimum-norm solution across unlocked wheels
+            math::Vec3 v0{};
+            if (!detail::solve_symmetric_psd_pinv(g0, bs, v0, out.error)) {
                 out.status = ActuatorStatus::NumericalError;
                 return out;
             }
 
-            std::size_t worst_idx = n;
-            double worst_viol = 0.0;
-            double worst_bound = 0.0;
-            bool worst_is_mom = false;
-            std::vector<double> cand(n, 0.0);
-
+            std::vector<double> t_s(n, 0.0);
+            bool all_feasible = true;
             for (std::size_t i = 0; i < n; ++i) {
-                if (fixed[i]) {
+                if (state[i] == 2) {
                     continue;
                 }
-                const double t_i = axes[i].dot(v);
+                const double t_i = axes[i].dot(v0);
                 if (!std::isfinite(t_i)) {
                     out.status = ActuatorStatus::NumericalError;
-                    out.error = "non-finite candidate wheel torque in reaction wheel allocator";
+                    out.error = "non-finite phase-1 wheel torque in reaction wheel allocator";
                     return out;
                 }
-                cand[i] = t_i;
-                if (t_i < ell[i]) {
-                    const double viol = ell[i] - t_i;
-                    if (viol > worst_viol) {
-                        worst_viol = viol;
-                        worst_idx = i;
-                        worst_bound = ell[i];
-                        worst_is_mom = at_high[i];
+                if (t_i < ls[i]) {
+                    t_s[i] = ls[i];
+                    state[i] = -1;
+                    all_feasible = false;
+                    if (at_high[i]) {
+                        bound_mom_sat = true;
+                    } else {
+                        bound_torque_sat = true;
                     }
-                } else if (t_i > hi[i]) {
-                    const double viol = t_i - hi[i];
-                    if (viol > worst_viol) {
-                        worst_viol = viol;
-                        worst_idx = i;
-                        worst_bound = hi[i];
-                        worst_is_mom = at_low[i];
+                } else if (t_i > us[i]) {
+                    t_s[i] = us[i];
+                    state[i] = 1;
+                    all_feasible = false;
+                    if (at_low[i]) {
+                        bound_mom_sat = true;
+                    } else {
+                        bound_torque_sat = true;
                     }
+                } else {
+                    t_s[i] = t_i;
+                    state[i] = 0;
                 }
             }
 
-            if (worst_idx == n) {
+            // phase 2: warm-started minimum-norm-step kkt-aware bvls active-set solver
+            if (!all_feasible) {
+                const double kkt_tol = 1e-12 * std::max(1.0, bs_norm);
+                const std::size_t max_outer = 10 * n + 20;
+                const std::size_t max_inner = 10 * n + 20;
+                bool kkt_converged = false;
+
+                for (std::size_t outer = 0; outer < max_outer; ++outer) {
+                    for (std::size_t inner = 0; inner < max_inner; ++inner) {
+                        math::Mat3 g = math::Mat3::zero();
+                        math::Vec3 achieved{};
+                        std::size_t free_count = 0;
+                        for (std::size_t i = 0; i < n; ++i) {
+                            achieved += axes[i] * t_s[i];
+                            if (state[i] == 0) {
+                                g = g + math::Mat3::outer(axes[i], axes[i]);
+                                ++free_count;
+                            }
+                        }
+                        if (free_count == 0) {
+                            break;
+                        }
+                        const math::Vec3 cur_res = bs - achieved;
+                        if (!cur_res.is_finite() || !g.is_finite()) {
+                            out.status = ActuatorStatus::NumericalError;
+                            out.error = "non-finite residual or gram matrix in bvls solver";
+                            return out;
+                        }
+
+                        // minimum-norm step d_f prevents nullspace jumps when |free| > rank(a_f)
+                        math::Vec3 v{};
+                        if (!detail::solve_symmetric_psd_pinv(g, cur_res, v, out.error)) {
+                            out.status = ActuatorStatus::NumericalError;
+                            return out;
+                        }
+
+                        std::vector<double> df(n, 0.0);
+                        double max_df = 0.0;
+                        for (std::size_t i = 0; i < n; ++i) {
+                            if (state[i] != 0) {
+                                continue;
+                            }
+                            const double d_i = axes[i].dot(v);
+                            if (!std::isfinite(d_i)) {
+                                out.status = ActuatorStatus::NumericalError;
+                                out.error = "non-finite step in bvls solver";
+                                return out;
+                            }
+                            df[i] = d_i;
+                            max_df = std::max(max_df, std::abs(d_i));
+                        }
+                        if (max_df <= 1e-15 * std::max(1.0, bs_norm)) {
+                            break;
+                        }
+
+                        double alpha = 1.0;
+                        for (std::size_t i = 0; i < n; ++i) {
+                            if (state[i] != 0) {
+                                continue;
+                            }
+                            const double d_i = df[i];
+                            if (d_i < 0.0 && t_s[i] + d_i < ls[i]) {
+                                alpha = std::min(alpha, (ls[i] - t_s[i]) / d_i);
+                            } else if (d_i > 0.0 && t_s[i] + d_i > us[i]) {
+                                alpha = std::min(alpha, (us[i] - t_s[i]) / d_i);
+                            }
+                        }
+                        alpha = std::clamp(alpha, 0.0, 1.0);
+
+                        if (alpha == 1.0) {
+                            for (std::size_t i = 0; i < n; ++i) {
+                                if (state[i] != 0) {
+                                    continue;
+                                }
+                                const double next_v = t_s[i] + df[i];
+                                if (next_v <= ls[i]) {
+                                    t_s[i] = ls[i];
+                                    state[i] = -1;
+                                } else if (next_v >= us[i]) {
+                                    t_s[i] = us[i];
+                                    state[i] = 1;
+                                } else {
+                                    t_s[i] = next_v;
+                                }
+                            }
+                            break;
+                        }
+
+                        for (std::size_t i = 0; i < n; ++i) {
+                            if (state[i] != 0) {
+                                continue;
+                            }
+                            const double d_i = df[i];
+                            t_s[i] += alpha * d_i;
+                            if (d_i < 0.0 && t_s[i] <= ls[i] + 1e-15) {
+                                t_s[i] = ls[i];
+                                state[i] = -1;
+                            } else if (d_i > 0.0 && t_s[i] >= us[i] - 1e-15) {
+                                t_s[i] = us[i];
+                                state[i] = 1;
+                            }
+                        }
+                    }
+
+                    // outer kkt check: g = a^t * (a * tau - b)
+                    math::Vec3 achieved{};
+                    for (std::size_t i = 0; i < n; ++i) {
+                        achieved += axes[i] * t_s[i];
+                    }
+                    const math::Vec3 grad_r = achieved - bs;
+                    std::size_t release_idx = n;
+                    double best_viol = kkt_tol;
+                    for (std::size_t i = 0; i < n; ++i) {
+                        if (state[i] == 2 || state[i] == 0) {
+                            continue;
+                        }
+                        const double g_i = axes[i].dot(grad_r);
+                        if (!std::isfinite(g_i)) {
+                            out.status = ActuatorStatus::NumericalError;
+                            out.error = "non-finite gradient in bvls kkt check";
+                            return out;
+                        }
+                        if (state[i] == -1 && g_i < -best_viol) {
+                            best_viol = -g_i;
+                            release_idx = i;
+                        } else if (state[i] == 1 && g_i > best_viol) {
+                            best_viol = g_i;
+                            release_idx = i;
+                        }
+                    }
+                    if (release_idx == n) {
+                        kkt_converged = true;
+                        break;
+                    }
+                    // release bound variable with largest kkt violation (lowest-index tie break)
+                    state[release_idx] = 0;
+                }
+
+                if (!kkt_converged) {
+                    out.status = ActuatorStatus::NumericalError;
+                    out.error = "reaction wheel bvls solver failed to reach kkt optimality";
+                    return out;
+                }
+
+                // record active motor and momentum bounds hit during phase-2 redistribution
                 for (std::size_t i = 0; i < n; ++i) {
-                    if (!fixed[i]) {
-                        tau[i] = cand[i];
+                    if (state[i] == -1) {
+                        if (at_high[i]) {
+                            bound_mom_sat = true;
+                        } else {
+                            bound_torque_sat = true;
+                        }
+                    } else if (state[i] == 1) {
+                        if (at_low[i]) {
+                            bound_mom_sat = true;
+                        } else {
+                            bound_torque_sat = true;
+                        }
                     }
                 }
-                break;
             }
 
-            fixed[worst_idx] = true;
-            tau[worst_idx] = worst_bound;
-            if (worst_is_mom) {
-                bound_mom_sat = true;
-            } else {
-                bound_torque_sat = true;
+            // unscale and clamp tightly onto [ell, hi] to prevent roundoff overshoot
+            for (std::size_t i = 0; i < n; ++i) {
+                const double val = std::clamp(t_s[i] * scale, ell[i], hi[i]);
+                if (!std::isfinite(val)) {
+                    out.status = ActuatorStatus::NumericalError;
+                    out.error = "non-finite unscaled wheel torque in reaction wheel allocator";
+                    return out;
+                }
+                tau[i] = val;
             }
         }
     }

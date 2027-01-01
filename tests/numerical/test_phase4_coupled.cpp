@@ -1098,7 +1098,76 @@ void test_general_rwa_allocation_and_residual() {
     expect_vec_near(alloc_mom.tau_rw_on_sc_b_n_m, cmd_mom, 1e-12,
                     "pyramid mom redistributed torque matches cmd");
 
-    // 6. extreme magnitude overflow guards (mirrors rcs allocator contract)
+    // 6. reviewer 3-wheel counterexample where greedy permanent locking left residual 0.007107
+    const double s2 = 1.0 / std::sqrt(2.0);
+    const std::vector<ReactionWheelSpec> cex_wheels{
+        ReactionWheelSpec::symmetric("cw0", {1.0, 0.0, 0.0}, 2.0, 100.0),
+        ReactionWheelSpec::symmetric("cw1", {0.0, 1.0, 0.0}, 0.2, 100.0),
+        ReactionWheelSpec::symmetric("cw2", {s2, s2, 0.0}, 1.0, 100.0),
+    };
+    const Vec3 cmd_cex{-2.5, -0.5, 0.0};
+    const auto alloc_cex =
+        warpcad::physics::allocate_reaction_wheel_torque(cex_wheels, {0.0, 0.0, 0.0}, cmd_cex);
+    expect_true(alloc_cex.ok && alloc_cex.any_torque_saturated && !alloc_cex.allocation_saturated,
+                "3-wheel counterexample exact feasible zero residual");
+    expect_vec_near(alloc_cex.tau_rw_on_sc_b_n_m, cmd_cex, 1e-12,
+                    "3-wheel counterexample achieved torque equals cmd");
+    expect_vec_near(alloc_cex.residual_torque_b_n_m, {}, 1e-12,
+                    "3-wheel counterexample zero residual");
+    for (std::size_t i = 0; i < cex_wheels.size(); ++i) {
+        expect_true(std::abs(alloc_cex.wheel_torque_cmds_n_m[i]) <=
+                        cex_wheels[i].max_torque_n_m + 1e-15,
+                    "3-wheel counterexample within motor limits");
+    }
+
+    // 7. 4-wheel skewed case requiring bound release to satisfy global kkt optimality
+    auto check_kkt = [](const std::vector<ReactionWheelSpec>& specs,
+                        const std::vector<double>& hw,
+                        const Vec3& cmd,
+                        const warpcad::physics::ReactionWheelAllocationResult& res,
+                        const char* label) {
+        const double scale = std::max(1.0, cmd.norm());
+        const Vec3 grad_r = res.tau_rw_on_sc_b_n_m - cmd;
+        for (std::size_t i = 0; i < specs.size(); ++i) {
+            const double ell_i = (hw[i] >= specs[i].h_max_n_m_s) ? 0.0 : -specs[i].max_torque_n_m;
+            const double hi_i = (hw[i] <= specs[i].h_min_n_m_s) ? 0.0 : specs[i].max_torque_n_m;
+            const double t_i = res.wheel_torque_cmds_n_m[i];
+            const Vec3 a_i = specs[i].spin_axis_b / specs[i].spin_axis_b.norm();
+            const double g_i = a_i.dot(grad_r);
+            expect_true(t_i >= ell_i && t_i <= hi_i, label);
+            if (ell_i >= hi_i) {
+                continue;
+            }
+            if (t_i <= ell_i + 1e-12 * scale) {
+                expect_true(g_i >= -1e-9 * scale, label);
+            } else if (t_i >= hi_i - 1e-12 * scale) {
+                expect_true(g_i <= 1e-9 * scale, label);
+            } else {
+                expect_true(std::abs(g_i) <= 1e-9 * scale, label);
+            }
+        }
+    };
+
+    const std::vector<ReactionWheelSpec> rel_wheels{
+        ReactionWheelSpec::symmetric("rw0", {0.4111903573134044, 0.9086989470648488, -0.07203272628264111}, 0.5423028250089614, 100.0),
+        ReactionWheelSpec::symmetric("rw1", {-0.5703014365665822, -0.746006198247841, -0.3438473842068535}, 0.3245906282440801, 100.0),
+        ReactionWheelSpec::symmetric("rw2", {-0.3040774166985312, -0.2505382187878788, -0.9191123574300069}, 0.1776128866525796, 100.0),
+        ReactionWheelSpec::symmetric("rw3", {-0.5784968618422462, 0.8152494750989531, -0.026639710763341328}, 2.1831543948959107, 100.0),
+    };
+    const Vec3 cmd_rel{1.3367620465346877, -0.6797391034262988, 2.104252716853894};
+    const std::vector<double> hw_rel(4, 0.0);
+    const auto alloc_rel =
+        warpcad::physics::allocate_reaction_wheel_torque(rel_wheels, hw_rel, cmd_rel);
+    expect_true(alloc_rel.ok && alloc_rel.any_torque_saturated && alloc_rel.allocation_saturated,
+                "4-wheel skewed release case ok and saturated");
+    expect_near(alloc_rel.residual_torque_b_n_m.norm(), 1.809504629360609, 1e-10,
+                "4-wheel skewed release case global min residual");
+    check_kkt(rel_wheels, hw_rel, cmd_rel, alloc_rel, "4-wheel skewed release kkt");
+    check_kkt(pyramid, h_zero, cmd_over, alloc_over, "pyramid over-capacity kkt");
+    check_kkt(parallel, {-10.0, 0.0}, {2.5, 0.0, 0.0}, alloc_par_sat, "parallel sat kkt");
+    check_kkt(cex_wheels, {0.0, 0.0, 0.0}, cmd_cex, alloc_cex, "3-wheel counterexample kkt");
+
+    // 8. extreme magnitude overflow guards (mirrors rcs allocator contract)
     const auto alloc_huge = warpcad::physics::allocate_reaction_wheel_torque(
         {}, {}, {1.0e308, 1.0e308, 1.0e308});
     expect_true(alloc_huge.ok && alloc_huge.allocation_saturated,
