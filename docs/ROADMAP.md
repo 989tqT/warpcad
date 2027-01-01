@@ -41,21 +41,21 @@ Completed deliverables:
 - Phase 3C (`9ff605b`): independent `PrescribedMultiBodyRunner` (`F_I` frame shift + central-body inertial acceleration restoration, static vs dynamic conservation tags, moving-provider guard) and `ClosedNBodyRunner` (sorted deterministic body ordering, pairwise Newton 3rd law, `run_rk4` / `run_rk45`, simultaneous `P`/`L`/`E` conservation, canonical collision pair IDs), with consistent failure-snapshot `epoch_tdb`, `derived_telemetry_valid`, and non-recursive derived-telemetry recomputation.
 - Verified Vectors 3A–3F locally and in remote CI (16/16 `CTest`). GUI, 3D viewport, and Open CASCADE remain deferred.
 
-## Phase 4 — Variable-Mass Rotational Control-Volume & Perturbations (Specification Draft v0.1)
+## Phase 4 — Variable-Mass Rotational Control-Volume & Perturbations (Completed)
 
-Draft normative spec: [PHASE4-SPEC.md](PHASE4-SPEC.md) (no Phase 4 code implemented yet).
+Completed across vertical slices 4A–4D and verified at commit `d11d479` with 5/5 remote CI checks passing (20/20 `CTest` targets across GCC, Clang, MSVC, Sanitizers; `docs-check` passing). Normative spec: [PHASE4-SPEC.md](PHASE4-SPEC.md).
 
-Deliverables:
-- Complete open-system variable-mass rotational control-volume dynamics ($\dot{\mathbf{I}}_{\mathrm{cm}}\vec\omega_B$ + ejected-mass angular-momentum flux / jet-damping terms), replacing Phase 2's `quasi_static_inertia` approximation.
-- RCS groups, reaction wheels, basic attitude controller.
-- Atmospheric drag (optional LEO model), SRP with shadow check, gravity-gradient torque.
-- Stability and telemetry strip charts + multi-run comparison.
+Completed deliverables:
+- Phase 4A (`0fa79e4`): open-system variable-mass rotational control-volume dynamics (`physics/dynamics/control_volume_rotational.hpp`), finite-area circular exit tensor `J_nozzle` (with explicit `PointExitApprox` mode when `exit_radius_m == 0`), body-frame `i_dot_cm_b`, positive outflow convention, optional stored wheel momentum, fail-closed `exit_axis_in_s` default + `from_thruster_direction()`, and `analytical_jet_damping` (Vector 4A + independent bus+wheel angular-momentum residual).
+- Phase 4B (`1cfc714`): extended `ActuatedRigidBodyState` (`13 + N_tanks + N_wheels`), separated motor torque & `[h_min, h_max]` momentum-limit reaction wheels (`physics/actuators/reaction_wheel.hpp`), canonical shortest-arc PD quaternion controller with 180° tie-break and `DesiredRateFrame`, axis-directional RCS torque allocator with finite-checked `std::hypot` overflow guards, and `analytical_actuators_6dof` (Vectors 4B–4C).
+- Phase 4C (`4ec82c5`): barycentric co-rotating exponential atmospheric drag with hard vacuum cutoff, cannonball SRP (IAU 2015 `S_0 = 1361 W/m²`, `cylindrical_umbra`), exponent-balanced `frexp`/`ldexp` gravity-gradient torque with exact isotropic-inertia short-circuit after validation/impact/normalization, and `analytical_perturbations` (Vectors 4D–4F).
+- Phase 4D (`d11d479`): coupled `Actuated6DofRunner` (`simulation/actuated_6dof_runner.hpp`) orchestrating Phase 1–4C APIs, analytical `compute_assembly_inertia_rate_cm_b()` (`FixedCentroidLumped` and `AxialSettled`), bounded RK45 event splitting with sub-ULP depletion/saturation snapping, §5 conservation tagging (`DiagnosticOnly` vs `ConservedCheck`), scale-normalized warm-started KKT-aware BVLS `allocate_reaction_wheel_torque()` with `rwa_residual_torque_b_n_m` / `rwa_allocation_saturated` telemetry, and `numerical_phase4_coupled` (including 3-wheel counterexample, skewed bound-release, and KKT assertions).
 
-Exit checks:
-- Variable-mass rotational angular-momentum balance matches control-volume reference within tolerance.
-- Off-axis thrust matches $\mathbf{I}\dot{\vec\omega} = \vec r \times \vec F$ in constant-inertia mode.
-- Angular momentum conserved in torque-free rigid-body tumble (within tolerance).
-- Atmospheric drag vanishes identically outside atmosphere bounds / in vacuum mode.
+Known limitations & deferred items:
+- `rotational_kinetic_energy_j` and `total_mechanical_energy_j` reflect bus inertia only (reaction-wheel rotor spin KE excluded because `ReactionWheelSpec` carries no rotor inertia parameter).
+- `quasi_steady_no_internal_swirl` rotational model, `cylindrical_umbra` SRP shading, and axis-directional RCS heuristic v0.1 remain scoped as documented.
+- GUI stability/telemetry strip charts and multi-run comparison UI remain deferred until the desktop UI milestone.
+- Long-term BVLS hardening backlog: nearly dependent wheel axes, extreme motor-bound ratios, KKT tolerance behavior near active-bound transitions, and wheel-permutation determinism tests.
 
 ## Phase 5 — Engineering Expansion (Level 3)
 

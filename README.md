@@ -2,7 +2,7 @@
 
 Desktop engineering workstation for designing spacecraft assemblies and simulating their physical motion in 3D space.
 
-Status: Phase 0–3 complete (`core/`, `cad/assembly/`, `environment/`, `physics/`, `simulation/`) with 16 unit, analytical, and numerical `CTest` targets. No GUI, CAD kernel, or 3D viewport exists yet.
+Status: Phase 0–4 complete (`core/`, `cad/assembly/`, `environment/`, `physics/`, `simulation/`) with 20 unit, analytical, and numerical `CTest` targets. No GUI, CAD kernel, or 3D viewport exists yet.
 
 ## Build & Test (Headless Core)
 
@@ -20,7 +20,7 @@ ctest --test-dir build -C Release --output-on-failure
 - [docs/PHASE1-SPEC.md](docs/PHASE1-SPEC.md) — Phase 1 Orbital Dynamics Engine specification (completed at `2ac8069`).
 - [docs/PHASE2-SPEC.md](docs/PHASE2-SPEC.md) — Phase 2 Spacecraft Assembly & 6-DOF Dynamics specification v0.2 (completed at `6ae82a9`).
 - [docs/PHASE3-SPEC.md](docs/PHASE3-SPEC.md) — Phase 3 Solar-System Multi-Body Gravity & Ephemeris Provenance specification v0.2 (completed at `9ff605b`).
-- [docs/PHASE4-SPEC.md](docs/PHASE4-SPEC.md) — Phase 4 Variable-Mass Rotational Control-Volume, Actuators & Perturbations specification Draft v0.1 (Vectors 4A–4F).
+- [docs/PHASE4-SPEC.md](docs/PHASE4-SPEC.md) — Phase 4 Variable-Mass Rotational Control-Volume, Actuators & Perturbations specification v0.1 (completed at `d11d479`).
 - [docs/PHYSICS-CONVENTIONS.md](docs/PHYSICS-CONVENTIONS.md) — Normative math, frame, quaternion, variable-mass rocket, propellant distribution, ephemeris time-scale, and energy-tagging rules.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Module boundaries, coordinate/render separation, and candidate dependency evaluation (Open CASCADE, Basilisk, NASA GMAT, Orekit).
 - [docs/ROADMAP.md](docs/ROADMAP.md) — Phased implementation plan (Phase 0 through Phase 5) with concrete exit checks.
@@ -60,14 +60,16 @@ warpcad/
 │   └── SPEC-v0.1.md
 ├── environment/               # de440 celestial bodies, ephemeris provenance, offline providers
 ├── physics/
-│   ├── dynamics/              # state7, rigid-body augmented state, conservation tags, orbital elements
+│   ├── actuators/             # reaction wheels (kkt-aware bvls), pd controller, rcs allocator
+│   ├── dynamics/              # state7, rigid-body & actuated states, control-volume rotational, orbital elements
 │   ├── gravity/               # point-mass and multi-body gravity (barycentric, battin f(q))
 │   ├── integrators/           # rk4, dormand-prince rk45, rigid-body rk45
 │   ├── mass_properties/       # analytical solids and parallel-axis combiner
+│   ├── perturbations/         # exponential drag, cannonball srp, gravity-gradient torque
 │   └── propulsion/            # engine spec, exhaust velocity, mass flow, body thrusters
 ├── schemas/
 │   └── project-v0.1.schema.json
-├── simulation/                # 3-dof, 6-dof, prescribed multi-body, and closed n-body runners
+├── simulation/                # 3-dof, 6-dof, prescribed multi-body, closed n-body, and actuated 6-dof runners
 ├── tests/
 │   ├── analytical/
 │   ├── numerical/
@@ -86,6 +88,8 @@ warpcad/
 
 - Headless library and test binaries only; no 3D viewport, CAD kernel (OCCT), or GUI (Qt) is implemented yet.
 - Not a game engine or pre-scripted animation tool; every trajectory and attitude response must come from a validated physical model.
+- `rotational_kinetic_energy_j` and `total_mechanical_energy_j` in `Actuated6DofSnapshot` reflect spacecraft bus inertia only and exclude reaction-wheel rotor spin kinetic energy (`ReactionWheelSpec` carries no rotor inertia parameter).
+- `ControlVolumeVariableMass` uses `quasi_steady_no_internal_swirl` (omits internal tank swirl / sloshing); SRP uses `cylindrical_umbra` (omits penumbra); RCS allocation v0.1 uses an axis-directional heuristic.
 - Computational fluid dynamics (CFD), finite element analysis (FEA), and full multi-physics thermal/structural coupling are deferred beyond initial milestones.
 - Project license is intentionally undecided. Do not assume MIT, Apache-2.0, or GPL until a `LICENSE` file is added (see licensing constraints for Open CASCADE and Qt in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)).
 

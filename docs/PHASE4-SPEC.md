@@ -1,6 +1,6 @@
 # warpCAD Phase 4 Specification — Variable-Mass Rotational Control-Volume Dynamics, Actuators & Environmental Perturbations
 
-- Status: Draft v0.1 (revised — RWA gyroscopic coupling, barycentric drag velocity, generalized angular-momentum residual, Lyapunov PD definition, heading/bound fixes applied; ready for Phase 4A freeze review)
+- Status: Accepted & Implemented v0.1 (closed at commit `d11d479`; 5/5 remote CI checks passing, 20/20 `CTest` targets)
 - Prerequisite: Phase 3 formally closed at commit `4148fe3` (5/5 remote CI checks passing, 16/16 `CTest` targets)
 - Scope: headless C++20 open-system variable-mass rotational control-volume dynamics (jet damping & inertia-rate terms), reaction wheel assembly (RWA) angular-momentum exchange, PD quaternion-error attitude control, RCS thruster-group allocation, atmospheric drag, solar radiation pressure (SRP) with cylindrical shadow, and gravity-gradient torque. Zero GUI, Qt, Open CASCADE, or 3D rendering dependencies.
 - Compatibility rule: Phase 1 (`State7`, `SimulationRunner`), Phase 2 (`SpacecraftAssembly`, `AugmentedState`, `RigidBodyRunner`), and Phase 3 (`SplitEpoch`, `IEphemerisProvider`, `multi_body_gravity.hpp`, `PrescribedMultiBodyRunner`, `ClosedNBodyRunner`) APIs and tests remain intact.
@@ -117,6 +117,8 @@ Saturation rule (prevents momentum runaway beyond $[h_{\min,w}, h_{\max,w}]$):
 - At lower momentum/speed limit ($h_w \le h_{\min,w}$ and $\dot h_w < 0$, i.e. $\tau_{w,\mathrm{eff}} > 0$), clamp $\tau_{w,\mathrm{eff}} = 0$.
 - Integration splits or enforces smooth saturation bounds; **never** silently discard excess momentum while leaving $\vec\tau_{\mathrm{rw},B}$ nonzero.
 - In torque-free, constant-inertia mode with zero external torque and zero active engines, $\vec L_{\mathrm{sys},I} = \mathbf{R}_{BI}\mathbf{H}_{\mathrm{sys},B}$ is tagged `ConservedCheck`.
+- **General RWA torque allocation (Phase 4D):** `allocate_reaction_wheel_torque()` solves $\min_{\ell_i \le \tau_i \le u_i} \frac{1}{2}\|A\tau - \tau_{\mathrm{cmd}}\|^2$ via a scale-normalized warm-started minimum-norm-step KKT-aware BVLS active-set solver (returning the unconstrained minimum-norm solution in Phase 1 when feasible, releasing KKT-violating bounds in Phase 2, and exposing `rwa_residual_torque_b_n_m` and `rwa_allocation_saturated` in snapshot telemetry).
+- **Energy telemetry scope:** `ReactionWheelSpec` carries no rotor inertia parameter, so `rotational_kinetic_energy_j` ($\frac{1}{2}\vec\omega_B^T\mathbf{I}_{\mathrm{cm},B}\vec\omega_B$) and `total_mechanical_energy_j` report spacecraft bus energy only and exclude wheel rotor spin kinetic energy.
 
 ### 3.2 PD Quaternion-Error Attitude Controller
 
@@ -293,10 +295,15 @@ Parameters: DE440 Earth $\mu = 3.98600435507\times 10^{14}\ \mathrm{m^3/s^2}$, $
 
 ## 8. Phase 4 Definition of Done
 
-1. Phase 1–3 APIs and all 16 existing `CTest` targets remain intact and green.
-2. Vertical slices 4A–4D pass locally and across `windows-msvc`, `linux-gcc`, `linux-clang`, `linux-sanitizers`, and `docs-check` CI.
-3. Vectors 4A–4F pass within documented tolerances; all non-conservative / variable-mass quantities are tagged `DiagnosticOnly` accurately.
-4. `quasi_steady_no_internal_swirl` assumption and cylindrical-umbra approximation are documented in code and snapshot metadata.
+1. `[PASS]` Phase 1–3 APIs and all 16 pre-Phase-4 `CTest` targets remain intact and green (`20/20` total targets passing).
+2. `[PASS]` Vertical slices 4A (`0fa79e4`), 4B (`1cfc714`), 4C (`4ec82c5`), and 4D (`d11d479`) pass locally and across `windows-msvc`, `linux-gcc`, `linux-clang`, `linux-sanitizers`, and `docs-check` CI ([CI run 53175599801](https://github.com/989tqT/warpcad/actions/runs/53175599801), [docs-check 53175599838](https://github.com/989tqT/warpcad/actions/runs/53175599838)).
+3. `[PASS]` Vectors 4A–4F pass within documented tolerances; all non-conservative / variable-mass / gravity-gradient-active quantities are tagged `DiagnosticOnly` per §5.
+4. `[PASS]` `quasi_steady_no_internal_swirl` assumption, `cylindrical_umbra` approximation, nozzle exit mode, and bus-only energy telemetry scope are documented in code and snapshot metadata.
+
+Residual long-term hardening items (non-blocking):
+- Nearly dependent / degenerate wheel-axis conditioning, extreme motor-bound ratios, KKT tolerance sensitivity near active-bound transitions, and wheel-permutation determinism regressions for `allocate_reaction_wheel_torque()`.
+- Optional `ReactionWheelSpec` rotor inertia extension if rotor spin kinetic energy telemetry is later required.
+- GUI telemetry strip charts and multi-run comparison remain deferred to the desktop UI phase.
 
 ---
 
