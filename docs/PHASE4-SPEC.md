@@ -132,12 +132,17 @@ Let $\vec e_q = [q_{\mathrm{err},x}, q_{\mathrm{err},y}, q_{\mathrm{err},z}]^T$ 
 
 $$\vec\tau_{\mathrm{ctrl},B} = -K_p \vec e_q - K_d \vec\omega_B$$
 
-where $K_p$ has units **`N·m`** (diagonal or scalar, finite, `>= 0`), $K_d$ has units **`N·m·s/rad`** (diagonal or scalar, finite, `>= 0`), and output torque is clamped per-axis or norm-bounded to $\tau_{\max}$. When tracking a time-varying desired rate $\vec\omega_{\mathrm{des}}$, substitute $\vec\omega_{\mathrm{err}} = \vec\omega_B - \vec\omega_{\mathrm{des}}$ (explicitly optional). For constant $q_{\mathrm{des}}$ ($\vec\omega_{\mathrm{des}} = \vec 0$), constant inertia, unsaturated scalar gains $K_p, K_d > 0$, and zero external disturbance, Lyapunov function $V = 2 K_p (1 - |q_{\mathrm{err},w}|) + \frac{1}{2}\vec\omega_B^T\mathbf{I}_{\mathrm{cm},B}\vec\omega_B$ satisfies $\dot V = -K_d \|\vec\omega_B\|^2 \le 0$ (even with nonzero body-fixed wheel momentum $\mathbf{H}_{w,B}$).
+where $K_p$ has units **`N·m`** (diagonal or scalar, finite, `>= 0`), $K_d$ has units **`N·m·s/rad`** (diagonal or scalar, finite, `>= 0`), and output torque is clamped per-axis or norm-bounded to $\tau_{\max}$. When tracking a time-varying desired rate $\vec\omega_{\mathrm{des}}$, substitute $\vec\omega_{\mathrm{err},B} = \vec\omega_B - \vec\omega_{\mathrm{des},B}$, where `DesiredRateFrame` explicitly transforms the supplied vector into `F_CM`:
+
+$$\vec\omega_{\mathrm{des},B} = \begin{cases} \vec\omega_{\mathrm{des}}, & \text{BodyFcm} \\ \mathbf{R}_{BD}\vec\omega_{\mathrm{des},D}, & \text{DesiredBody } (\mathbf{R}_{BD} = \mathbf{R}_{BI}^T\mathbf{R}_{DI} \leftrightarrow q_{\mathrm{err}}^*) \\ \mathbf{R}_{BI}^T\vec\omega_{\mathrm{des},I}, & \text{Inertial} \end{cases}$$
+
+For constant $q_{\mathrm{des}}$ ($\vec\omega_{\mathrm{des}} = \vec 0$), constant inertia, unsaturated scalar gains $K_p, K_d > 0$, and zero external disturbance, Lyapunov function $V = 2 K_p (1 - |q_{\mathrm{err},w}|) + \frac{1}{2}\vec\omega_B^T\mathbf{I}_{\mathrm{cm},B}\vec\omega_B$ satisfies $\dot V = -K_d \|\vec\omega_B\|^2 \le 0$ (even with nonzero body-fixed wheel momentum $\mathbf{H}_{w,B}$).
 
 ### 3.3 RCS Thruster Group Allocation
 
 Given a set of RCS mounts (each with lever-arm torque vector $\vec u_k = (\vec r_{k,S} - \vec r_{\mathrm{cm},S}) \times (F_{\max,k}\hat d_{k,B})$) and commanded torque $\vec\tau_{\mathrm{cmd},B}$:
-- Minimum Phase 4 baseline: deterministic non-negative per-axis directional allocation mapping positive/negative roll/pitch/yaw commands to opposing thruster pairs with throttle $u_k \in [0, 1]$, linked to RCS tank depletion identical to main engines.
+- Phase 4B v0.1 baseline: deterministic non-negative **axis-directional heuristic** using torque-squared weighting across aligned thrusters, clamping throttles to $[0, 1]$ and excluding empty tanks. Exact for orthogonal / axis-aligned thruster groups; cross-coupled multi-axis thrusters expose mismatch via `residual_torque_b_n_m` and `saturated = true` rather than solving an LP/pseudoinverse.
+- All intermediate capacities (`cap_sq`), throttle demands, forces, torques, mass outflows, and per-tank outflow sums must remain finite (fail closed with `NumericalError`).
 - Over-actuated optimal pseudoinverse / linear programming allocation is optional after the directional baseline passes verification.
 - RCS torque consumes propellant and uses the exact `ControlVolumeVariableMass` momentum-flux path.
 

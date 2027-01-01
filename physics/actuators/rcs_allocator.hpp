@@ -43,8 +43,9 @@ struct RcsAllocationResult {
     std::string error{};
 };
 
-// deterministic directional non-negative rcs thruster-group torque allocation
-// shares command across aligned thrusters by torque-squared weighting; clamps throttles to [0, 1]
+// deterministic axis-directional non-negative rcs torque allocator (v0.1 heuristic)
+// exact for orthogonal/axis-aligned thruster groups; cross-coupled multi-axis thrusters
+// report mismatch via residual_torque_b_n_m and saturated=true (no lp/pseudoinverse)
 inline RcsAllocationResult allocate_rcs_torque(const std::vector<RcsThrusterSpec>& thrusters,
                                                const math::Vec3& com_in_s_m,
                                                const math::Vec3& tau_cmd_b_n_m,
@@ -96,6 +97,12 @@ inline RcsAllocationResult allocate_rcs_torque(const std::vector<RcsThrusterSpec
             out.error = "rcs max_thrust_n and isp_vac_s must be positive for id: " + t.id;
             return out;
         }
+        const double ve = t.isp_vac_s * units::kStandardGravity;
+        if (!std::isfinite(ve) || ve <= 0.0) {
+            out.status = ActuatorStatus::NumericalError;
+            out.error = "invalid effective exhaust velocity for id: " + t.id;
+            return out;
+        }
         if (t.linked_tank_index >= tank_masses_kg.size()) {
             out.status = ActuatorStatus::InvalidInput;
             out.error = "rcs linked_tank_index out of range for id: " + t.id;
@@ -131,8 +138,20 @@ inline RcsAllocationResult allocate_rcs_torque(const std::vector<RcsThrusterSpec
                 continue;
             }
             const double ua = (a == 0) ? unit_torque[i].x : ((a == 1) ? unit_torque[i].y : unit_torque[i].z);
-            if (cmd[a] * ua > 0.0) {
-                cap_sq[a] += ua * ua;
+            const double prod = cmd[a] * ua;
+            if (!std::isfinite(prod)) {
+                out.status = ActuatorStatus::NumericalError;
+                out.error = "non-finite rcs torque projection for id: " + thrusters[i].id;
+                return out;
+            }
+            if (prod > 0.0) {
+                const double ua_sq = ua * ua;
+                cap_sq[a] += ua_sq;
+                if (!std::isfinite(ua_sq) || !std::isfinite(cap_sq[a])) {
+                    out.status = ActuatorStatus::NumericalError;
+                    out.error = "rcs torque-squared capacity overflow";
+                    return out;
+                }
             }
         }
     }
@@ -153,6 +172,11 @@ inline RcsAllocationResult allocate_rcs_torque(const std::vector<RcsThrusterSpec
                 const double prod = cmd[a] * ua;
                 if (prod > 0.0) {
                     raw_u += prod / cap_sq[a];
+                    if (!std::isfinite(raw_u)) {
+                        out.status = ActuatorStatus::NumericalError;
+                        out.error = "non-finite rcs throttle demand for id: " + thrusters[i].id;
+                        return out;
+                    }
                 }
             }
         }
@@ -164,21 +188,38 @@ inline RcsAllocationResult allocate_rcs_torque(const std::vector<RcsThrusterSpec
         const math::Vec3 ti = unit_torque[i] * u;
         const double mdot_e = (u * thrusters[i].max_thrust_n) /
                               (thrusters[i].isp_vac_s * units::kStandardGravity);
+        if (!fi.is_finite() || !ti.is_finite() || !std::isfinite(mdot_e)) {
+            out.status = ActuatorStatus::NumericalError;
+            out.error = "non-finite rcs thruster output or mass outflow for id: " + thrusters[i].id;
+            return out;
+        }
+
+        double& tank_mdot = out.tank_mass_outflow_kg_s[thrusters[i].linked_tank_index];
+        tank_mdot += mdot_e;
+        if (!std::isfinite(tank_mdot)) {
+            out.status = ActuatorStatus::NumericalError;
+            out.error = "rcs tank mass outflow overflow";
+            return out;
+        }
 
         out.thrusters[i] = {thrusters[i].id, u, fi, ti, mdot_e};
-        out.tank_mass_outflow_kg_s[thrusters[i].linked_tank_index] += mdot_e;
         f_tot += fi;
         t_tot += ti;
+        if (!f_tot.is_finite() || !t_tot.is_finite()) {
+            out.status = ActuatorStatus::NumericalError;
+            out.error = "non-finite rcs force or torque accumulation";
+            return out;
+        }
     }
 
     const math::Vec3 residual = tau_cmd_b_n_m - t_tot;
-    if (!f_tot.is_finite() || !t_tot.is_finite() || !residual.is_finite()) {
+    if (!residual.is_finite()) {
         out.status = ActuatorStatus::NumericalError;
-        out.error = "non-finite rcs allocation totals";
+        out.error = "non-finite rcs residual torque";
         return out;
     }
     if (residual.norm() > 1e-12 * std::max(1.0, tau_cmd_b_n_m.norm())) {
-        // insufficient authority (missing axis thruster or empty tank)
+        // insufficient authority (missing axis thruster or empty tank) or cross-axis coupling
         out.saturated = true;
     }
 

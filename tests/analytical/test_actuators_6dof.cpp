@@ -355,6 +355,39 @@ void test_rcs_thruster_group_allocator() {
                     rcs, {}, {std::numeric_limits<double>::quiet_NaN(), 0.0, 0.0}, tanks).status ==
                     phys::ActuatorStatus::NumericalError,
                 "rcs reject nan command torque");
+
+    // cross-coupled multi-axis thruster exposes residual and flags saturated
+    const std::vector<phys::RcsThrusterSpec> coupled{
+        {"c0", {1.0, 0.0, 0.0}, {0.0, 1.0, 1.0}, 10.0, 220.0, 0}, // torque = (0, -7.07, +7.07)
+    };
+    const auto a_cpl = phys::allocate_rcs_torque(coupled, {0.0, 0.0, 0.0}, {0.0, 0.0, 5.0}, {5.0});
+    expect_true(a_cpl.ok && a_cpl.saturated && a_cpl.residual_torque_b_n_m.norm() > 1.0,
+                "rcs cross-coupled thruster flags saturated with nonzero residual");
+
+    // overflow regressions: mdot_e overflow, tank outflow sum overflow, torque-capacity overflow
+    const std::vector<phys::RcsThrusterSpec> mdot_ovf{
+        {"m0", {1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}, 1.0e100, 1.0e-250, 0},
+    };
+    expect_true(phys::allocate_rcs_torque(mdot_ovf, {0.0, 0.0, 0.0}, {0.0, 0.0, 1.0e99}, {5.0}).status ==
+                    phys::ActuatorStatus::NumericalError,
+                "rcs reject mass outflow overflow");
+
+    const std::vector<phys::RcsThrusterSpec> cap_ovf{
+        {"k0", {1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}, 1.0e200, 1.0e200, 0},
+    };
+    expect_true(phys::allocate_rcs_torque(cap_ovf, {0.0, 0.0, 0.0}, {0.0, 0.0, 1.0}, {5.0}).status ==
+                    phys::ActuatorStatus::NumericalError,
+                "rcs reject torque-squared capacity overflow");
+
+    const std::vector<phys::RcsThrusterSpec> tank_sum_ovf{
+        {"s0", {1.0e-160, 0.0, 0.0}, {0.0, 1.0, 0.0}, 1.0e150, 1.0e-159, 0},
+        {"s1", {1.0e-160, 0.0, 0.0}, {0.0, 1.0, 0.0}, 1.0e150, 1.0e-159, 0},
+    };
+    // each thruster yields unit_torque = 1e-10 (cap_sq finite), mdot_e ~ 1e308 (sum overflows)
+    expect_true(phys::allocate_rcs_torque(
+                    tank_sum_ovf, {0.0, 0.0, 0.0}, {0.0, 0.0, 2.0e-10}, {5.0}).status ==
+                    phys::ActuatorStatus::NumericalError,
+                "rcs reject summed tank mass outflow overflow");
 }
 
 } // namespace
