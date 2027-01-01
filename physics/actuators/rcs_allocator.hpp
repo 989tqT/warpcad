@@ -218,7 +218,14 @@ inline RcsAllocationResult allocate_rcs_torque(const std::vector<RcsThrusterSpec
         out.error = "non-finite rcs residual torque";
         return out;
     }
-    if (residual.norm() > 1e-12 * std::max(1.0, tau_cmd_b_n_m.norm())) {
+    const double residual_norm = std::hypot(residual.x, residual.y, residual.z);
+    const double cmd_norm = std::hypot(tau_cmd_b_n_m.x, tau_cmd_b_n_m.y, tau_cmd_b_n_m.z);
+    if (!std::isfinite(residual_norm) || !std::isfinite(cmd_norm)) {
+        out.status = ActuatorStatus::NumericalError;
+        out.error = "rcs residual or command torque magnitude overflow";
+        return out;
+    }
+    if (residual_norm > 1e-12 * std::max(1.0, cmd_norm)) {
         // insufficient authority (missing axis thruster or empty tank) or cross-axis coupling
         out.saturated = true;
     }

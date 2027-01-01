@@ -388,6 +388,19 @@ void test_rcs_thruster_group_allocator() {
                     tank_sum_ovf, {0.0, 0.0, 0.0}, {0.0, 0.0, 2.0e-10}, {5.0}).status ==
                     phys::ActuatorStatus::NumericalError,
                 "rcs reject summed tank mass outflow overflow");
+
+    // {1e308, 1e308, 1e308} has true magnitude ~1.732e308 < DBL_MAX:
+    // std::hypot avoids squaring overflow so empty thrusters correctly report saturated=true
+    const auto a_big_ok = phys::allocate_rcs_torque(
+        {}, {0.0, 0.0, 0.0}, {1.0e308, 1.0e308, 1.0e308}, {});
+    expect_true(a_big_ok.ok && a_big_ok.saturated,
+                "rcs {1e308,1e308,1e308} with no thrusters reports saturated=true");
+
+    // {1.5e308, 1.5e308, 1.5e308} has true magnitude ~2.598e308 > DBL_MAX -> NumericalError
+    expect_true(phys::allocate_rcs_torque(
+                    {}, {0.0, 0.0, 0.0}, {1.5e308, 1.5e308, 1.5e308}, {}).status ==
+                    phys::ActuatorStatus::NumericalError,
+                "rcs reject finite command with non-finite magnitude");
 }
 
 } // namespace
