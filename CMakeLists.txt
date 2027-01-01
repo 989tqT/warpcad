@@ -95,4 +95,8 @@ if(BUILD_TESTING)
     add_executable(test_perturbations tests/analytical/test_perturbations.cpp)
     target_link_libraries(test_perturbations PRIVATE warpcad_core)
     add_test(NAME analytical_perturbations COMMAND test_perturbations)
+
+    add_executable(test_phase4_coupled tests/numerical/test_phase4_coupled.cpp)
+    target_link_libraries(test_phase4_coupled PRIVATE warpcad_core)
+    add_test(NAME numerical_phase4_coupled COMMAND test_phase4_coupled)
 endif()
