@@ -135,19 +135,8 @@ public:
         const bool require_env = !net_.surfaces.empty();
         const auto* env0 = find_env_sample(0.0);
         if (require_env && env0 == nullptr) {
-            // allow deferred coverage only if run_until supplies start outside 0; init snapshot still safe
-            snap_.status = SimStatus::Ready;
-            snap_.time_s = 0.0;
-            snap_.last_accepted_time_s = 0.0;
-            snap_.temperatures_k = temperatures_k_;
-            snap_.e_boundary_j = 0.0;
-            snap_.initial_thermal_energy_j = initial_energy_j_;
-            snap_.total_thermal_energy_j = initial_energy_j_;
-            snap_.energy_balance_residual_j = 0.0;
-            snap_.total_thermal_energy_tag = closed_adiabatic_
-                                                 ? physics::ConservationTag::ConservedCheck
-                                                 : physics::ConservationTag::DiagnosticOnly;
-            snap_.energy_balance_residual_tag = physics::ConservationTag::ConservedCheck;
+            fail_init(SimStatus::InvalidConfig,
+                      "missing EnvironmentPortSample at t = 0 for configured solar surface");
             return;
         }
 
@@ -175,6 +164,11 @@ public:
             return status_;
         }
         if (target_t_s == t_s_) {
+            if (!snap_.derived_telemetry_valid) {
+                fail_and_sync(SimStatus::InvalidConfig,
+                              "cannot complete with invalid thermal telemetry");
+                return status_;
+            }
             status_ = SimStatus::Completed;
             snap_.status = status_;
             return status_;

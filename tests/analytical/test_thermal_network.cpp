@@ -316,6 +316,21 @@ void test_validation_and_failure_guards() {
         sim::ThermalRunner r(c);
         expect_true(r.run_until(10.0) == sim::SimStatus::InvalidConfig, "reject env gap");
     }
+    // solar surface missing environment sample at t=0 must fail init and never complete at t=0
+    {
+        auto c = base_cfg();
+        c.surfaces = {{"a", 1.0, {1.0, 0.0, 0.0}, 0.5}};
+        c.environment_samples = {
+            {1.0, 10.0, {1.0, 0.0, 0.0}, warpcad::units::kAstronomicalUnitM, 1.0, Quat::identity()},
+        };
+        sim::ThermalRunner r(c);
+        expect_true(r.status() == sim::SimStatus::InvalidConfig &&
+                        !r.snapshot().derived_telemetry_valid,
+                    "reject solar surface without env at t=0");
+        const auto st = r.run_until(0.0);
+        expect_true(st == sim::SimStatus::InvalidConfig && st != sim::SimStatus::Completed,
+                    "zero-duration run_until(0.0) does not complete without valid telemetry");
+    }
     {
         auto c = base_cfg();
         c.heat_loads = {{"missing", "s", 0.0, 10.0, 5.0}};
