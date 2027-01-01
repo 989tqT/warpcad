@@ -88,6 +88,18 @@ inline GravityGradientResult evaluate_gravity_gradient_torque(const GravityGradi
         return out;
     }
 
+    // exact zero for isotropic inertia independent of fma or orientation
+    const auto& inertia = in.i_cm_b;
+    const double iso = inertia(0, 0);
+    if (inertia(1, 1) == iso && inertia(2, 2) == iso &&
+        inertia(0, 1) == 0.0 && inertia(0, 2) == 0.0 &&
+        inertia(1, 0) == 0.0 && inertia(1, 2) == 0.0 &&
+        inertia(2, 0) == 0.0 && inertia(2, 1) == 0.0) {
+        out.ok = true;
+        out.status = PerturbationStatus::Ok;
+        return out;
+    }
+
     const math::Vec3 r_hat_b = q_u.inverse_rotate(r_rel_i / r);
     const math::Vec3 cross_b = r_hat_b.cross(in.i_cm_b * r_hat_b);
     if (!r_hat_b.is_finite() || !cross_b.is_finite()) {
@@ -101,7 +113,7 @@ inline GravityGradientResult evaluate_gravity_gradient_torque(const GravityGradi
         out.error = "non-finite gravity-gradient cross-product norm";
         return out;
     }
-    // exact zero for spherical inertia or principal-axis alignment
+    // exact zero when cross product vanishes (e.g. exact principal-axis alignment)
     if (cross_norm == 0.0) {
         out.ok = true;
         out.status = PerturbationStatus::Ok;

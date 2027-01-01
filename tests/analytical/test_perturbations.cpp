@@ -251,12 +251,33 @@ void test_vector_4f_gravity_gradient_torque() {
     expect_rel_near(res_rot.torque_b_n_m.z, 2.614725888894315e-4, 1e-14,
                     "4f rotated frame matches exact tau_gg");
 
-    // spherical inertia and principal-axis alignment give exact zero torque
+    // spherical inertia with identity and non-identity orientation gives exact zero torque
     phys::GravityGradientInput sph = in;
     sph.i_cm_b = Mat3::diagonal(200.0, 200.0, 200.0);
     const auto res_sph = phys::evaluate_gravity_gradient_torque(sph);
     expect_true(res_sph.ok && res_sph.torque_b_n_m.norm() == 0.0,
                 "4f spherical inertia gives zero torque");
+
+    phys::GravityGradientInput sph_rot = sph;
+    sph_rot.r_sc_i_m = {3.0e6, -4.5e6, 5.2e6};
+    sph_rot.q_bi = Quat::from_axis_angle({1.0, -2.0, 3.0}, 1.13);
+    const auto res_sph_rot = phys::evaluate_gravity_gradient_torque(sph_rot);
+    expect_true(res_sph_rot.ok && res_sph_rot.torque_b_n_m.x == 0.0 &&
+                    res_sph_rot.torque_b_n_m.y == 0.0 && res_sph_rot.torque_b_n_m.z == 0.0,
+                "4f spherical inertia rotated non-axis-aligned gives exact zero torque");
+
+    // spherical inertia must still enforce impact and quaternion validity
+    phys::GravityGradientInput sph_hit = sph;
+    sph_hit.r_sc_i_m = {earth.min_radius_m, 0.0, 0.0};
+    expect_true(phys::evaluate_gravity_gradient_torque(sph_hit).status ==
+                    phys::PerturbationStatus::ImpactOrSingularity,
+                "4f spherical inertia still triggers impact");
+
+    phys::GravityGradientInput sph_bad_q = sph;
+    sph_bad_q.q_bi = {0.0, 0.0, 0.0, 0.0};
+    expect_true(phys::evaluate_gravity_gradient_torque(sph_bad_q).status ==
+                    phys::PerturbationStatus::NumericalError,
+                "4f spherical inertia still rejects zero quaternion");
 
     phys::GravityGradientInput aligned = in;
     aligned.r_sc_i_m = {r, 0.0, 0.0};
