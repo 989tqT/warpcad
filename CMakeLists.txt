@@ -91,4 +91,8 @@ if(BUILD_TESTING)
     add_executable(test_actuators_6dof tests/analytical/test_actuators_6dof.cpp)
     target_link_libraries(test_actuators_6dof PRIVATE warpcad_core)
     add_test(NAME analytical_actuators_6dof COMMAND test_actuators_6dof)
+
+    add_executable(test_perturbations tests/analytical/test_perturbations.cpp)
+    target_link_libraries(test_perturbations PRIVATE warpcad_core)
+    add_test(NAME analytical_perturbations COMMAND test_perturbations)
 endif()
