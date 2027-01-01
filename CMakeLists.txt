@@ -87,4 +87,8 @@ if(BUILD_TESTING)
     add_executable(test_jet_damping tests/analytical/test_jet_damping.cpp)
     target_link_libraries(test_jet_damping PRIVATE warpcad_core)
     add_test(NAME analytical_jet_damping COMMAND test_jet_damping)
+
+    add_executable(test_actuators_6dof tests/analytical/test_actuators_6dof.cpp)
+    target_link_libraries(test_actuators_6dof PRIVATE warpcad_core)
+    add_test(NAME analytical_actuators_6dof COMMAND test_actuators_6dof)
 endif()
