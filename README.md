@@ -21,6 +21,7 @@ ctest --test-dir build -C Release --output-on-failure
 - [docs/PHASE2-SPEC.md](docs/PHASE2-SPEC.md) — Phase 2 Spacecraft Assembly & 6-DOF Dynamics specification v0.2 (completed at `6ae82a9`).
 - [docs/PHASE3-SPEC.md](docs/PHASE3-SPEC.md) — Phase 3 Solar-System Multi-Body Gravity & Ephemeris Provenance specification v0.2 (completed at `9ff605b`).
 - [docs/PHASE4-SPEC.md](docs/PHASE4-SPEC.md) — Phase 4 Variable-Mass Rotational Control-Volume, Actuators & Perturbations specification v0.1 (completed at `d11d479`).
+- [docs/PHASE5-SPEC.md](docs/PHASE5-SPEC.md) — Phase 5 Lumped-Node Thermal Balance & Electrical Power Subsystem specification Draft v0.1 (specification only; no Phase 5 code yet).
 - [docs/PHYSICS-CONVENTIONS.md](docs/PHYSICS-CONVENTIONS.md) — Normative math, frame, quaternion, variable-mass rocket, propellant distribution, ephemeris time-scale, and energy-tagging rules.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Module boundaries, coordinate/render separation, and candidate dependency evaluation (Open CASCADE, Basilisk, NASA GMAT, Orekit).
 - [docs/ROADMAP.md](docs/ROADMAP.md) — Phased implementation plan (Phase 0 through Phase 5) with concrete exit checks.

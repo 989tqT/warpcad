@@ -57,10 +57,12 @@ Known limitations & deferred items:
 - GUI stability/telemetry strip charts and multi-run comparison UI remain deferred until the desktop UI milestone.
 - Long-term BVLS hardening backlog: nearly dependent wheel axes, extreme motor-bound ratios, KKT tolerance behavior near active-bound transitions, and wheel-permutation determinism tests.
 
-## Phase 5 — Engineering Expansion (Level 3)
+## Phase 5 — Engineering Expansion (Level 3 — Specification Draft v0.1)
 
-Deliverables (scoped separately after Phase 4):
-- Lumped-node thermal balance model.
-- Electrical power generation/storage/load budget.
-- Sandboxed scripting interface with resource limits.
-- Optional external coupling for FEA/CFD exports (not built-in CFD/FEA initially).
+Draft normative spec for thermal & EPS core: [PHASE5-SPEC.md](PHASE5-SPEC.md) (no Phase 5 code implemented yet; Phase 0–4 APIs frozen at `315a772`).
+
+Planned slices (independent specs and CI gates):
+- Phase 5A: lumped-node thermal balance (`physics/thermal/`, `simulation/thermal_runner.hpp`).
+- Phase 5B: electrical power subsystem / EPS budget (`physics/power/`, `simulation/eps_runner.hpp`) with explicit First-Law residual and shunt/load-shed event splitting.
+- Phase 5C: thin read-only coupled orchestrator (`simulation/system_budget_runner.hpp`) consuming frozen Phase 4D snapshots without mutating Phase 0–4 internals.
+- Deferred separate specs: sandboxed scripting interface (independent threat model), external FEA/CFD export adapters, bidirectional thermal↔EPS derating, and desktop UI / OCCT.
