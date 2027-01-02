@@ -1,6 +1,6 @@
 # warpCAD Phase 5 Specification — Lumped-Node Thermal Balance & Electrical Power Subsystem (EPS)
 
-- Status: v0.8 — Phase 5A frozen & implemented (`751bf89`); Phase 5B v0.6 ready for freeze review; Phase 5C remains Draft v0.1
+- Status: v0.9 — Phase 5A frozen & implemented (`751bf89`); Phase 5B v0.7 ready for freeze review; Phase 5C remains Draft v0.1
 - Prerequisite: Phase 4 formally closed at commit `315a772` (`d11d479` implementation baseline; 5/5 remote CI checks passing, 20/20 `CTest` targets)
 - Scope: headless C++20 lumped-node thermal network (Phase 5A), electrical power bus & battery subsystem (Phase 5B), and thin read-only coupled orchestrator consuming frozen Phase 4D snapshots (Phase 5C). Zero GUI, Qt, Open CASCADE, scripting, or FEA/CFD dependencies in Phase 5A–5C.
 - Freeze rule: Phase 0–4 APIs and all 20 existing `CTest` targets remain frozen and unmodified. Fixes to Phase 0–4 require demonstrated defects or explicitly versioned extensions. Phase 5A freezes independently of 5B/5C.
@@ -155,7 +155,7 @@ tests/analytical/
 
 ---
 
-## 3. Phase 5B — Electrical Power Subsystem (EPS v0.6)
+## 3. Phase 5B — Electrical Power Subsystem (EPS v0.7)
 
 ### 3.1 Complete Value-Type Contracts
 
@@ -240,7 +240,7 @@ Because inputs are piecewise-constant and the single battery-energy ODE has cons
 
 **Required floating-point environment:**
 - IEEE-754 `binary64` (`static_assert(std::numeric_limits<double>::is_iec559)` in `physics/power/eps_bus.hpp`).
-- Default rounding mode `FE_TONEAREST` (round-to-nearest-even).
+- Default rounding mode `FE_TONEAREST` (round-to-nearest-even) and **gradual underflow enabled (FTZ / DAZ prohibited)** — flushing subnormals to zero invalidates `two_sum`, `dd_add`, and exact subnormal FMA residuals. `physics/numerics/double_double.hpp` must expose a **runtime FP environment probe** (using `volatile` operands so optimizers cannot constant-fold away checks) verifying `std::fegetround() == FE_TONEAREST`, `DBL_MIN * 0.5 != 0.0`, and `denorm_min() + 0.0 != 0.0`; unsupported runtime modes fail closed with `SimStatus::NumericalError`.
 - Strict IEEE-754 arithmetic: **no `-ffast-math`**, no associative reassociation, and no unsafe algebraic contraction altering `two_sum` / `quick_two_sum` / `two_prod` rounding boundaries.
 - Overflow, subnormal & normalization contract: every primitive rejects non-finite intermediate/output values (`!std::isfinite(hi) || !std::isfinite(lo)`) with `SimStatus::NumericalError`. `quick_two_sum(s, e)` enforces normalized `|hi| >= |lo|` (`|lo| <= 0.5 * ulp(hi)`). Subnormal `lo` is permitted while `dd_cmp(t_next_dd, t_dd) > 0`; once a positive `dt_dd` cannot advance `t_dd`, fail closed with `SimStatus::StepSizeUnderflow`.
 
@@ -297,24 +297,26 @@ All time and cumulative energy accumulators are stored internally as `dd_t`: `t_
    - **Explicit mission termination (`EpsRunner::finalize_exports()`):**
      - **Idempotent:** first call returns any remaining non-zero `pending_heat_dd[key]` as discrete `ThermalEnergyImpulse { node_id, source_id, timestamp_dd_s = t_dd, energy_dd_j = pending_heat_dd[key] }` (signed `dd_t` energy preserving exact closure), clears `pending_heat_dd`, sets `has_unflushed_pending_heat = false`, and sets `finalized_ = true`. Subsequent `finalize_exports()` calls return an empty vector.
      - **Post-finalization lock:** calling `run_until()` or `step()` after `finalize_exports()` fails closed with `SimStatus::InvalidConfig` (`"cannot advance EpsRunner after finalize_exports()"`). `reset()` clears `finalized_`.
-     - **Phase 5C (`SystemBudgetRunner`) terminal-only impulse consumption contract:** run frozen Phase 5A `ThermalRunner` through all `HeatLoadPortSample` intervals to `t_end` **first**; then call `EpsRunner::finalize_exports()` and apply each `ThermalEnergyImpulse` directly to the mapped node's final thermal energy and temperature (`E_i = C_i * T_i + energy_dd_j.hi`, `T_i = E_i / C_i`, rejecting `T_i <= 0 K` or non-finite with `NumericalError`), updating coupled `SystemBudgetSnapshot` (`total_thermal_energy_j`, `applied_thermal_impulses`) without mutating frozen Phase 5A `ThermalRunner`. Further integration after impulse application is prohibited.
+     - **Phase 5C (`SystemBudgetRunner`) terminal-only impulse consumption contract:** run frozen Phase 5A `ThermalRunner` through all `HeatLoadPortSample` intervals to `t_end` **first**; then call `EpsRunner::finalize_exports()`, sort impulses canonically by `(node_id, source_id, timestamp_dd_s.hi, timestamp_dd_s.lo)`, aggregate per node in double-double arithmetic:
+       $$E_{i,\mathrm{dd}} = \operatorname{dd\_mul\_d}(\{C_i, 0.0\}, T_i) + \sum_{j \in \mathcal{I}_i} E_{\mathrm{impulse},j,\mathrm{dd}}, \qquad T_{i,\mathrm{display}} = \operatorname{dd\_div}(E_{i,\mathrm{dd}}, \{C_i, 0.0\}).\mathrm{hi}$$
+       rejecting `dd_cmp(E_i_dd, {0.0, 0.0}) <= 0` or non-finite values with `NumericalError`. Store authoritative `terminal_node_energy_dd` (`std::map<std::string, dd_t>`) on `SystemBudgetSnapshot`; treat `T_i_display` (`double`) strictly as rounded display output, not authoritative conserved state. Do not mutate frozen Phase 5A `ThermalRunner`, and prohibit further integration after impulse application.
 
 ### 3.4 Complete `EpsSnapshot` & First-Law Accounting Contract
 
-Cumulative First-Law residual:
+Cumulative First-Law residual (computed **strictly in double-double arithmetic before snapshot conversion**):
 
-$$R_{\mathrm{eps}} = E_{\mathrm{gen}} - \big(E_{\mathrm{del}} + (E_{\mathrm{bat}} - E_{\mathrm{bat},0}) + E_{\mathrm{shunt}} + E_{\mathrm{loss}}\big)$$
+$$R_{\mathrm{eps,dd}} = E_{\mathrm{gen,dd}} - \left[E_{\mathrm{del,dd}} + (E_{\mathrm{bat,dd}} - E_{\mathrm{bat,0,dd}}) + E_{\mathrm{shunt,dd}} + E_{\mathrm{loss,dd}}\right]$$
 
-Tolerance: `tol = first_law_abs_tol_j + first_law_rel_tol * max({1.0, E_gen, E_del, |E_bat - E_0|, E_shunt, E_loss})`.
+Tolerance: `tol = first_law_abs_tol_j + first_law_rel_tol * max({1.0, E_gen_dd.hi, E_del_dd.hi, |dd_sub(e_bat_dd, e_bat_0_dd).hi|, E_shunt_dd.hi, E_loss_dd.hi})`.
 
-- **Fail-closed rule:** if any power/energy/residual is non-finite **or** `|R_eps| > tol`, fail closed with `SimStatus::NumericalError` and `derived_telemetry_valid = false`. `first_law_energy_balance_tag` is set to `ConservedCheck` **only** when `|R_eps| <= tol` and all snapshot fields are finite.
+- **Fail-closed rule:** evaluate `|R_eps_dd| <= {tol, 0.0}` via `dd_cmp` **before** converting `first_law_energy_balance_j = r_eps_dd.hi`. If any power/energy/residual is non-finite **or** `dd_cmp(abs_dd(r_eps_dd), {tol, 0.0}) > 0`, fail closed with `SimStatus::NumericalError` and `derived_telemetry_valid = false`. `first_law_energy_balance_tag` is set to `ConservedCheck` **only** when that double-double comparison passes and all snapshot fields are finite.
 - `battery_stored_energy_tag` is `DiagnosticOnly` whenever generation, loads, or losses are active (and `ConservedCheck` only for completely idle zero-gen/zero-load coast).
 
 `EpsSnapshot` fields:
 - Status & timing: `status`, `time_s` (`t_dd.hi`), `time_lo_s` (`t_dd.lo`), `last_accepted_time_s`, `snapshot_boundary_mode` (`"right_continuous"` when an environment sample covers `[t_final, ...)`, or `"left_limit_end"` when `!arrays.empty()` and `t_final` is the exact closing endpoint of the final half-open environment interval — **both** environment and load schedules are evaluated using that same single side so instantaneous bus powers, losses, and exports are never mixed left/right), `derived_telemetry_valid`, `event_count`, `error`.
 - Battery state: `battery_energy_j`, `battery_initial_energy_j`, `soc`, `at_soc_min`, `at_soc_max`.
 - Instantaneous powers (`W`): `p_gen_w`, `p_load_w`, `p_delivered_w`, `p_chg_bus_w`, `p_dis_bus_w`, `p_shunt_w`, `p_deficit_w`, `battery_loss_heat_w`, `shunt_active`, `load_shed_active`.
-- Cumulative energies (`J`): `energy_generated_j`, `energy_delivered_j`, `energy_shunted_j`, `battery_loss_energy_j`, `energy_deficit_j`, `first_law_energy_balance_j`.
+- Cumulative energies (`J`): `energy_generated_j`, `energy_delivered_j`, `energy_shunted_j`, `battery_loss_energy_j`, `energy_deficit_j`, `first_law_energy_balance_j` (rounded from internal `dd_t`), plus authoritative `first_law_energy_balance_dd`.
 - Tags: `first_law_energy_balance_tag`, `battery_stored_energy_tag`.
 - Exported heat intervals (`std::vector<HeatLoadPortSample>`): `exported_heat_loads` — canonically sorted by `(node_id, source_id, start_s, end_s)`, containing **only newly generated intervals from the most recent `run_until()` / `step()` call** (never duplicates prior calls; callers accumulate history if needed).
 - Pending heat export: `pending_export_heat_dd` (`std::map<std::pair<std::string, std::string>, dd_t>`, authoritative double-double residual/pending energy keyed by `(node_id, source_id)`), `pending_export_heat_j` (rounded `double` diagnostic telemetry only; never use to reconstruct authoritative EPS state), `has_unflushed_pending_heat`, and `finalized` flag.
@@ -391,6 +393,11 @@ Mandatory Phase 5B acceptance tests (`test_eps_bus.cpp`, preserving all 21 exist
 29. Residual-preserving thermal export: `E_heat = (1.0, 2^-54) J` over `1.0 s` emits `power_w = 1.0 W` and preserves exact residual `(0.0, 2^-54) J` in `pending_export_heat_dd`.
 30. `dd_div` contract: zero divisor, subnormal divisor, and near-overflow quotient fail closed with `NumericalError`.
 31. Finalization lifecycle: repeated `finalize_exports()` is idempotent (second call returns empty); calling `run_until()` / `step()` after `finalize_exports()` fails closed with `InvalidConfig`; `reset()` re-enables propagation.
+32. Terminal impulse low-word preservation: applying `ThermalEnergyImpulse` with `energy_dd_j = (1.0, 2^-54) J` preserves `.lo` in authoritative `terminal_node_energy_dd` (and computes `T_display` from `dd_div(E_i_dd, {C_i, 0.0}).hi`).
+33. Impulse permutation invariance: multiple impulses targeting the same node applied in reversed source order yield identical `terminal_node_energy_dd`.
+34. Double-double First-Law residual check: cancelling large energy terms verifies `R_eps_dd` passes/fails `dd_cmp` against tolerance strictly before `double` snapshot conversion.
+35. Runtime FP environment probe: verifies `std::fegetround() == FE_TONEAREST`, `DBL_MIN * 0.5 != 0.0`, and `denorm_min() + 0.0 != 0.0` (using `volatile` operands; fails closed on FTZ/DAZ).
+36. Exact `two_prod` domain boundary: `|p| == 2^-969` accepted, `std::nextafter(2^-969, 0.0)` rejected with `NumericalError`, and a product with exact FMA residual equal to `denorm_min()` (`2^-1074`) accepted and preserved.
 
 ---
 
